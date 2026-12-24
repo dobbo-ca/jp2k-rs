@@ -32,9 +32,11 @@ RUN --mount=type=cache,id=jp2k-target,target=/src/target \
 # The fuzz targets must keep compiling (stable is enough to check them; fuzz.yml runs them).
 RUN --mount=type=cache,id=jp2k-fuzz-target,target=/src/tests/fuzz/target \
     find src examples tests -name "*.rs" -exec touch {} + && cargo clippy --locked --manifest-path tests/fuzz/Cargo.toml --all-targets -- -D warnings
-# The second run prints the tier the tests used ("SIMD tier: ..."), so the log shows what was tested.
+# The first run has the measured peaks (ledger, heap, threads) of the memory and thread tests, and
+# the allocation counts of a reused Decoder, in its log (--show-output). The second run prints the
+# tier the tests used ("SIMD tier: ..."), so the log shows what was tested.
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
-    find src examples tests -name "*.rs" -exec touch {} + && JP2K_EXPECT_AVX512=$(grep -qw avx512f /proc/cpuinfo && echo 1 || echo 0) cargo test --locked --no-fail-fast \
+    find src examples tests -name "*.rs" -exec touch {} + && JP2K_EXPECT_AVX512=$(grep -qw avx512f /proc/cpuinfo && echo 1 || echo 0) cargo test --locked --no-fail-fast -- --show-output \
     && cargo test --locked --lib -- --nocapture tier_is_detected avx512_where_expected
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     find src examples tests -name "*.rs" -exec touch {} + && JP2K_EXPECT_AVX512=$(grep -qw avx512f /proc/cpuinfo && echo 1 || echo 0) JP2K_SIMD=scalar cargo test --locked --no-fail-fast
@@ -48,10 +50,6 @@ RUN --mount=type=cache,id=jp2k-target-v4,target=/src/target \
     && RUSTFLAGS="-C target-cpu=x86-64-v4 -C target-feature=+false-deps-tzcnt,+false-deps-bls" \
        cargo test --locked --release --test rounding --test conformance --test decode; \
     else echo "no AVX-512: x86-64-v4 tests skipped"; fi
-# The measured peaks (ledger, heap, threads) of the memory and thread tests, and the allocation
-# counts of a reused Decoder, for the log.
-RUN --mount=type=cache,id=jp2k-target,target=/src/target \
-    find src examples tests -name "*.rs" -exec touch {} + && cargo test --locked --test heap --test threads --test reuse_alloc -- --nocapture --test-threads=1
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --target aarch64-unknown-linux-gnu
 
@@ -93,48 +91,49 @@ RUN /out/oracle /inputs /go-out && ls /go-out | wc -l && du -sh /go-out
 RUN mkdir /sub && ls /inputs | awk '!/^bigtiles/ && (!/~/ || NR % 20 == 0)' | (cd /inputs && xargs cp -t /sub) \
     && /out/oracle /sub /go-sub && ls /sub | wc -l && ls /go-sub | wc -l
 
+# Only the two subset trees, so parity-arm64 does not wait for the full trees of go-run.
+FROM scratch AS go-sub
+COPY --from=go-run /sub /sub
+COPY --from=go-run /go-sub /go-sub
+
 # The Go trees are bind mounts from go-run, not COPY: a COPY of the output tree after `COPY . .`
 # would run on every commit. The Rust output trees (about 140000 small files, 555 MB with 4 KB
 # blocks) are written to a tmpfs, not the BuildKit disk, which filled up once ("No space
-# left on device"); the tree is deleted after each diff. The full /inputs set runs in the caller-pool
+# left on device"); each tree is deleted after its diff. The full /inputs set runs in the caller-pool
 # default, scalar, nopool (no caller pool: the shared pool, which Options::default() gets) and
-# serial (max_threads 1) modes, and with JP2K_SIMD=avx2 (the default tier is AVX-512 on an AVX-512 host,
-# so this keeps the AVX2 kernels compared with Go); per-call workers (percall) run on the /sub
-# subset (see go-run) to keep that run cheap. JP2K_ORACLE_THREADS picks the mode.
+# serial (max_threads 1) modes, and on an AVX-512 host also with JP2K_SIMD=avx2 (the default tier is
+# then AVX-512, so this keeps the AVX2 kernels compared with Go); per-call workers (percall) run on
+# the /sub subset (see go-run) to keep that run cheap. JP2K_ORACLE_THREADS picks the mode. The
+# oracle is built once and the passes run in two batches of up to three, so the tmpfs holds at most
+# three trees; each pass is waited for by pid, so one failure fails the build.
 FROM src AS parity
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     --mount=type=bind,from=go-run,source=/inputs,target=/inputs \
     --mount=type=bind,from=go-run,source=/go-out,target=/go-out \
     --mount=type=bind,from=go-run,source=/sub,target=/sub \
     --mount=type=bind,from=go-run,source=/go-sub,target=/go-sub \
-    --mount=type=tmpfs,target=/rust-out,size=1g \
-    find src examples tests -name "*.rs" -exec touch {} + && cargo run --locked --release --example oracle -- /inputs /rust-out \
+    --mount=type=tmpfs,target=/rust-out,size=3g \
+    find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --example oracle && cp target/release/examples/oracle /tmp/oracle \
     && echo "$(ls /inputs | wc -l) inputs, $(ls /go-out | wc -l) outputs" \
     && [ "$(ls /go-out | wc -l)" -ge 50000 ] \
-    && sh tests/parity/diffsum.sh /go-out /rust-out \
-    && find /rust-out -mindepth 1 -delete \
-    && JP2K_SIMD=avx2 cargo run --locked --release --example oracle -- /inputs /rust-out \
-    && sh tests/parity/diffsum.sh /go-out /rust-out \
-    && find /rust-out -mindepth 1 -delete \
-    && JP2K_SIMD=scalar cargo run --locked --release --example oracle -- /inputs /rust-out \
-    && sh tests/parity/diffsum.sh /go-out /rust-out \
-    && find /rust-out -mindepth 1 -delete \
-    && JP2K_ORACLE_THREADS=nopool cargo run --locked --release --example oracle -- /inputs /rust-out \
-    && sh tests/parity/diffsum.sh /go-out /rust-out \
-    && find /rust-out -mindepth 1 -delete \
-    && JP2K_ORACLE_THREADS=1 cargo run --locked --release --example oracle -- /inputs /rust-out \
-    && sh tests/parity/diffsum.sh /go-out /rust-out \
-    && find /rust-out -mindepth 1 -delete \
-    && JP2K_ORACLE_THREADS=percall cargo run --locked --release --example oracle -- /sub /rust-out \
-    && sh tests/parity/diffsum.sh /go-sub /rust-out
+    && p() { /tmp/oracle "$2" /rust-out/$1 && sh tests/parity/diffsum.sh "$3" /rust-out/$1 && rm -rf /rust-out/$1; } \
+    && { (export JP2K_ORACLE_THREADS=1; p serial /inputs /go-out) & a=$!; \
+         (export JP2K_SIMD=scalar; p scalar /inputs /go-out) & b=$!; \
+         (export JP2K_ORACLE_THREADS=percall; p percall /sub /go-sub) & c=$!; \
+         s=0; for j in $a $b $c; do wait $j || s=1; done; [ $s = 0 ]; } \
+    && { p default /inputs /go-out & a=$!; \
+         (export JP2K_ORACLE_THREADS=nopool; p nopool /inputs /go-out) & b=$!; \
+         c=; if grep -qw avx512f /proc/cpuinfo; then (export JP2K_SIMD=avx2; p avx2 /inputs /go-out) & c=$!; \
+         else echo 'no AVX-512: the default pass was AVX2'; fi; \
+         s=0; for j in $a $b $c; do wait $j || s=1; done; [ $s = 0 ]; }
 
 # aarch64 against Go: the oracle example run natively on an arm64 runner (the NEON kernels) on
 # the subset, once per SIMD tier; the output must equal Go's. Its output goes to a tmpfs too, and
 # is deleted between the tiers.
 FROM src AS parity-arm64
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
-    --mount=type=bind,from=go-run,source=/sub,target=/sub \
-    --mount=type=bind,from=go-run,source=/go-sub,target=/go-sub \
+    --mount=type=bind,from=go-sub,source=/sub,target=/sub \
+    --mount=type=bind,from=go-sub,source=/go-sub,target=/go-sub \
     --mount=type=tmpfs,target=/arm-out,size=512m \
     find src examples tests -name "*.rs" -exec touch {} + && cargo run --locked --release --example oracle -- /sub /arm-out \
     && echo "$(ls /sub | wc -l) inputs, $(ls /go-sub | wc -l) outputs" \

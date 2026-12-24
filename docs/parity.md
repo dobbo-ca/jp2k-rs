@@ -34,9 +34,9 @@ The CI job `parity` (`.github/ci/Dockerfile`, stages `go-oracle`, `go-run`, `par
    Rust, and `SetMemoryLimit(2 GiB)` bounds its memory).
 3. `cargo run --release --example oracle -- /inputs /rust-out` decodes them with this crate
    (`Limits::max_alloc` 2 GiB, `max_threads` the default: every core of the runner, on one shared
-   `ThreadPool`), then again with `JP2K_SIMD=avx2` (on a host with AVX-512 the default run is
-   the AVX-512 tier and this one keeps the AVX2 kernels compared with Go; the `ubuntu-24.04` runners
-   may not have AVX-512, and then both runs use AVX2) and with
+   `ThreadPool`), then again, on a host with AVX-512, with `JP2K_SIMD=avx2` (there the default run is
+   the AVX-512 tier and this one keeps the AVX2 kernels compared with Go; a `ubuntu-24.04` runner
+   may not have AVX-512, and then the default run is the AVX2 one) and with
    `JP2K_SIMD=scalar`. Rust's output does not depend on
    the thread count, and neither do its errors (tile lanes report the lowest failing tile's error,
    as one thread does) except the tile named when a crafted multi-tile input exhausts the shared
