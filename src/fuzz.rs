@@ -1,5 +1,4 @@
-//! Hooks for the fuzz targets, the integration tests and `examples/jp2kinfo.rs`. Not part of the
-//! API.
+//! Hooks for the fuzz targets and the integration tests. Not part of the API.
 //!
 //! The decoder's stages (`codestream`, `tier1`, `tier2`, `dsp`) are crate-private: their kernels
 //! trust sizes that the decoder has already checked. Everything reachable from here either takes
