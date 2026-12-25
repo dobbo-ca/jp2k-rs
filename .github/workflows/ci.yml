@@ -96,9 +96,16 @@ jobs:
           push: false
           outputs: type=cacheonly
 
+  # Go parity, split over the matrix: each job runs the Go oracle and every Rust pass on its own
+  # 1/N of the inputs (N = the number of jobs; Dockerfile stage go-run), and any failed job fails
+  # the run. The list must be 0..N-1, and ci-cache.yml warms the same shards.
   parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { lfs: false, ref: '${{ inputs.ref }}', persist-credentials: false }
@@ -108,10 +115,13 @@ jobs:
           context: .
           file: .github/ci/Dockerfile
           target: parity
+          build-args: |
+            SHARD=${{ matrix.shard }}
+            SHARDS=${{ strategy.job-total }}
           cache-from: |
-            type=gha,scope=jp2k-rs-parity
+            type=gha,scope=jp2k-rs-parity-${{ matrix.shard }}
             type=gha,scope=jp2k-rs-test
-          cache-to: ${{ !inputs.ref && 'type=gha,mode=max,scope=jp2k-rs-parity' || '' }}
+          cache-to: ${{ !inputs.ref && format('type=gha,mode=max,scope=jp2k-rs-parity-{0}', matrix.shard) || '' }}
           push: false
           outputs: type=cacheonly
 

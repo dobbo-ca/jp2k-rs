@@ -89,13 +89,22 @@ COPY tests/fuzz/seeds tests/fuzz/seeds
 COPY tests/parity/bigtiles tests/parity/bigtiles
 # The generated inputs: the fixtures, their mutations, JP2 files and the crafted codestreams, and
 # tests/parity/bigtiles as it is (the oracles decode it whole and as component 0 only).
-RUN /out/oracle -gen tests/data /inputs tests/fuzz/seeds && cp tests/parity/bigtiles/* /inputs/ \
-    && ls /inputs | wc -l && du -sh /inputs
+# ci.yml splits the parity job into SHARDS jobs: each keeps every SHARDS-th input of the sorted
+# list, so every input is in exactly one of the shards 0..SHARDS-1. The default is all inputs
+# (parity-arm64). /sub.list is taken from the whole list, before the split.
+ARG SHARDS=1
+ARG SHARD=0
+RUN [ "$SHARD" -lt "$SHARDS" ] \
+    && /out/oracle -gen tests/data /inputs tests/fuzz/seeds && cp tests/parity/bigtiles/* /inputs/ \
+    && ls /inputs | wc -l && du -sh /inputs \
+    && ls /inputs | awk '!/^bigtiles/ && (!/~/ || NR % 20 == 0)' > /sub.list \
+    && ls /inputs | awk -v n="$SHARDS" -v i="$SHARD" 'NR % n != i' | (cd /inputs && xargs -r rm) \
+    && echo "shard $SHARD of $SHARDS: $(ls /inputs | wc -l) inputs"
 RUN /out/oracle /inputs /go-out && ls /go-out | wc -l && du -sh /go-out
 # The subset the aarch64 oracle runs (stage parity-arm64): every input that is not a
 # mutation (`~` in its name), and every 20th mutation. Go decodes it again, so the two trees have
 # the same names.
-RUN mkdir /sub && ls /inputs | awk '!/^bigtiles/ && (!/~/ || NR % 20 == 0)' | (cd /inputs && xargs cp -t /sub) \
+RUN mkdir /sub && ls /inputs | grep -Fxf /sub.list | (cd /inputs && xargs cp -t /sub) \
     && /out/oracle /sub /go-sub && ls /sub | wc -l && ls /go-sub | wc -l
 
 # Only the two subset trees, so parity-arm64 does not wait for the full trees of go-run.
@@ -113,7 +122,9 @@ COPY --from=go-run /go-sub /go-sub
 # the /sub subset (see go-run) to keep that run cheap. JP2K_ORACLE_THREADS picks the mode. The
 # oracle is built once and the passes run in two batches of up to three, so the tmpfs holds at most
 # three trees; each pass is waited for by pid, so one failure fails the build.
+# With SHARDS > 1 (ci.yml) all of this runs on one shard of the inputs (see go-run).
 FROM src AS parity
+ARG SHARDS=1
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     --mount=type=bind,from=go-run,source=/inputs,target=/inputs \
     --mount=type=bind,from=go-run,source=/go-out,target=/go-out \
@@ -122,7 +133,7 @@ RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     --mount=type=tmpfs,target=/rust-out,size=3g \
     find src examples tests -name "*.rs" -exec touch {} + && cargo build --locked --release --example oracle && cp target/release/examples/oracle /tmp/oracle \
     && echo "$(ls /inputs | wc -l) inputs, $(ls /go-out | wc -l) outputs" \
-    && [ "$(ls /go-out | wc -l)" -ge 50000 ] \
+    && [ "$(ls /go-out | wc -l)" -ge $((50000 / SHARDS)) ] \
     && p() { /tmp/oracle "$2" /rust-out/$1 && sh tests/parity/diffsum.sh "$3" /rust-out/$1 && rm -rf /rust-out/$1; } \
     && { (export JP2K_ORACLE_THREADS=1; p serial /inputs /go-out) & a=$!; \
          (export JP2K_SIMD=scalar; p scalar /inputs /go-out) & b=$!; \
