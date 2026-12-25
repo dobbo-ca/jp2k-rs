@@ -2,7 +2,8 @@
 
 JPEG 2000 decoder (raw J2K codestreams and JP2 files), decode only, in Rust. A port of
 [dobbo-ca/jp2k-go](https://github.com/dobbo-ca/jp2k-go), which has the design. Pure
-Rust, one dependency (`rayon`, for the worker pool); `unsafe` only in the SIMD kernel modules.
+Rust, one optional dependency (`rayon`, for the worker pool, on by default; without it every call
+runs on the calling thread); `unsafe` only in the SIMD kernel modules.
 Every Go package and public entry point is here, with Go's tests and fixtures, and the Go parity
 job, the fuzz targets and the benchmark.
 

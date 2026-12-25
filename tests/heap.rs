@@ -123,6 +123,13 @@ fn with_pool(
     }
 }
 
+/// A caller's pool, or none without the `rayon` feature (there is no pool to make).
+fn caller_pool() -> Option<ThreadPool> {
+    let pool = ThreadPool::new(4);
+    assert_eq!(pool.is_ok(), cfg!(feature = "rayon"));
+    pool.ok()
+}
+
 fn default_threads() -> usize {
     Limits::default().max_threads
 }
@@ -223,7 +230,7 @@ fn max_alloc_caps_the_peak() {
         };
         for pool in [
             ("shared", None, false),
-            ("caller", Some(ThreadPool::new(4).unwrap()), false),
+            ("caller", caller_pool(), false),
             ("per-call", None, true),
         ] {
             for &t in &ts {
@@ -292,7 +299,7 @@ fn max_alloc_caps_regions_and_components() {
     // bytes: more threads never turn a success into `LimitExceeded`.
     for pool in [
         ("shared", None, false),
-        ("caller", Some(ThreadPool::new(4).unwrap()), false),
+        ("caller", caller_pool(), false),
         ("per-call", None, true),
     ] {
         for t in [1, 2, 3, default_threads()] {

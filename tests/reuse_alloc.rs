@@ -245,9 +245,11 @@ fn second_decode_allocates_nothing() {
     }
 
     // Threaded, on a caller's pool: a small bounded number of allocations, not zero.
-    let pool = ThreadPool::new(3).unwrap();
+    // Without the `rayon` feature there is no pool to make, and the call is serial.
+    let pool = ThreadPool::new(3);
+    assert_eq!(pool.is_ok(), cfg!(feature = "rayon"));
     let threaded = Options {
-        pool: Some(pool),
+        pool: pool.ok(),
         ..limits(4)
     };
     for (name, call) in [

@@ -1,6 +1,7 @@
 //! Threads: the same bytes for every `max_threads`, never more threads than asked (and none for
 //! 1), a cancel flag set from another thread stops the decode, concurrent decodes agree. Ports of
 //! Go's `TestParallelTilesMatchSerial`, `TestDecodeConcurrent` and `TestCancelWhileDecoding`.
+#![cfg(feature = "rayon")]
 #![allow(
     clippy::needless_range_loop,
     clippy::too_many_arguments,

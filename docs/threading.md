@@ -48,3 +48,7 @@ reuse worker threads for jobs that borrow short-lived buffers (`std::thread::sco
 and join its threads on every call, tens of microseconds each), and rayon's scoped pool does. It
 backs the caller's `Options::pool`, the lazy shared pool and a call's own fallback workers (see
 [limits.md](limits.md) and the sections above).
+
+It is the `rayon` cargo feature, on by default: built with `default-features = false`, the crate has
+no third-party dependency, every call runs on the calling thread with the same output whatever
+`max_threads` says, and `ThreadPool::new` returns an error.
