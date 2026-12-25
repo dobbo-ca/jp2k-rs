@@ -67,10 +67,10 @@ RUN --mount=type=cache,id=jp2k-target,target=/src/target \
 # parity-arm64 stage.
 FROM src AS arm64
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
-    find src examples tests -name "*.rs" -exec touch {} + && cargo test --locked --no-fail-fast --lib --test rounding \
+    find src examples tests -name "*.rs" -exec touch {} + && cargo test --locked --no-fail-fast --lib --test rounding --test jj2000 \
     && cargo test --locked --lib -- --nocapture tier_is_detected
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
-    find src examples tests -name "*.rs" -exec touch {} + && JP2K_SIMD=scalar cargo test --locked --no-fail-fast --lib --test rounding
+    find src examples tests -name "*.rs" -exec touch {} + && JP2K_SIMD=scalar cargo test --locked --no-fail-fast --lib --test rounding --test jj2000
 
 # Go parity: the Go oracle writes the inputs and decodes them; the Rust example decodes the same
 # inputs; the two output trees must be equal. Go is built with CGO off, which is how the asm of its

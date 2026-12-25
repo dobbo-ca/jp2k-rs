@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let o = Options {
         separate_rounding: mode & 1 != 0,
+        jj2000: mode & 2 != 0,
         limits: limits(),
         pool: None,
         per_call_pool: false,

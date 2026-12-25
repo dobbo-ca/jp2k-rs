@@ -158,6 +158,12 @@ pub struct Options {
     /// opj_decompress where its compiler contracts them (arm64). Both give the same bytes on
     /// every architecture. Reversible (5/3) decodes are the same either way.
     pub separate_rounding: bool,
+    /// Gives irreversible (9/7) decodes the samples of the original JJ2000 decoder, as
+    /// jai-imageio-jpeg2000 1.4.0 returns them, instead of opj_decompress's: they differ by a
+    /// few levels. Overrides `separate_rounding`. Reversible (5/3) decodes are the same either
+    /// way. Checked against that decoder's output at full resolution only (`tests/reference97`);
+    /// a reduced decode uses the same arithmetic.
+    pub jj2000: bool,
     /// Caps on one call.
     pub limits: Limits,
     /// Worker threads to share between calls (see [`ThreadPool`]). With one, a call runs its
@@ -178,7 +184,9 @@ pub struct Options {
 
 impl Options {
     pub(crate) fn rounding(&self) -> dsp::Rounding {
-        if self.separate_rounding {
+        if self.jj2000 {
+            dsp::Rounding::Jj2000
+        } else if self.separate_rounding {
             dsp::Rounding::Separate
         } else {
             dsp::Rounding::Fused

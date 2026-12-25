@@ -27,7 +27,7 @@ fn pool() -> Option<ThreadPool> {
 }
 
 // data = [stream][mode: u8]: bit 0 uses the shared 3-thread caller pool, bits 1-2 pick
-// `max_threads` (1, 2, 8 or the default), bit 3 `separate_rounding`, bit 5
+// `max_threads` (1, 2, 8 or the default), bit 3 `separate_rounding`, bit 4 `jj2000`, bit 5
 // per-call workers (without a caller pool; otherwise the crate's shared pool). The region
 // and reduce level come from the last 9 bytes of the stream (x0, y0, x1, y1: i16 LE, reduce: u8),
 // which stay part of it, so the seeds still decode.
@@ -51,6 +51,7 @@ fuzz_target!(|data: &[u8]| {
     let max_threads = [1, 2, 8, Limits::default().max_threads][usize::from((mode >> 1) & 3)];
     let with = |pool, max_threads| Options {
         separate_rounding: mode & 8 != 0,
+        jj2000: mode & 16 != 0,
         limits: limits(max_threads),
         pool,
         per_call_pool: mode & 32 != 0,
