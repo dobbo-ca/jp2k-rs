@@ -28,6 +28,9 @@ uploads it. It downloads these tools, pinned by sha256; none of them is in this 
   `jai-imageio-core:1.4.0`, on Java 21. It is run as a black box: `Decode.java` uses only the standard
   `javax.imageio` API and copies the raster of `ImageReader.readRaster`, with no colour conversion.
 
+The outputs come from the jai-imageio packaging of the decoder; `org.openmicroscopy:ome-jai:0.1.5`, with its
+reader registered by a provider file on the class path, gives the same bytes for all 173 images.
+
 When the image origin is not zero, the raster also covers the area left of and above the image, and is 0
 there. `generate.py` checks that and stores the image area only. An 8-bit signed image comes back in a
 byte raster; its bytes are two's complement (`s8`).
