@@ -6,7 +6,8 @@ Parts of this crate, and the same parts of the vendored Go source, are ported fr
 
 - src/tier2/tagtree.rs: the tag tree (tgt.c)
 - src/tier2/mod.rs: the packet header bit reader (bio.c), the packet header and code-block segment parsing (t2.c), the position-based progression orders (pi.c) and the tile, precinct and code-block geometry (tcd.c)
-- src/tier1/mod.rs and src/tier1/passes.rs: the flags word layout, its updates and the sign context index (t1.h, t1.c)
+- src/tier1/mod.rs and src/tier1/passes.rs: the flags word layout, its updates, the sign context index, the raw
+  significance and refinement passes and the coding pass loop (t1.h, t1.c)
 - src/tier1/mq.rs: the raw (bypass) bit reader (mqc_inl.h)
 - src/dsp/dwt.rs: the 1-D inverse 5/3 transform (dwt.c)
 - src/codestream/markers.rs: the merging of PPM marker data (j2k.c)
