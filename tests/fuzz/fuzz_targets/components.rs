@@ -12,7 +12,6 @@ fuzz_target!(|data: &[u8]| {
     let comps: Vec<usize> = t[..4].iter().map(|&c| usize::from(c % 5)).collect();
     let o = Options {
         separate_rounding: t[4] & 1 != 0,
-        jj2000: t[4] & 2 != 0,
         limits: Limits {
             max_alloc: 256 << 20,
             max_pixels: 1 << 22,

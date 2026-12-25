@@ -198,12 +198,8 @@ func InverseDWT53(p []int32, stride int, rects []codestream.SubbandRect, high []
 // emit, when non-nil, is a sink for the last zero-high level's rows,
 // packed straight into their destination instead of into p; the return
 // reports whether emit ran (the caller's p is then left unfinished).
-// r is the lift's rounding; JJ2000 never runs emit.
+// r is the lift's rounding.
 func InverseDWT97(p []float32, stride int, rects []codestream.SubbandRect, high []bool, scratch *[][]float32, nw int, done <-chan struct{}, emit func(y int, row []float32), r Rounding) bool {
-	if r == JJ2000 {
-		inverseDWT97JJ(p, stride, rects, high, scratch, nw, done)
-		return false
-	}
 	var band func(p []float32, stride, w, n, cas, y0, y1 int, s []float32)
 	if emit != nil {
 		band = func(p []float32, stride, w, n, cas, y0, y1 int, s []float32) {

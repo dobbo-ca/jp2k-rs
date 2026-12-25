@@ -24,7 +24,7 @@ Go test of `budget_test.go`, `concurrency_test.go`, `parallel_test.go` and `nosi
 
 `tests/parity/go/upstream/` is the non-test source of dobbo-ca/jp2k-go: the root package and
 `internal/` (with the amd64 and arm64 assembly), `go.mod` and `LICENSE` (jp2k-go has no NOTICE).
-Left out: the tests, `testdata`, `cmd/` (the `jp2kinfo` and `tojson` tools), `docs/`, `bench/`.
+Left out: the tests, `testdata`, `cmd/` (the `jp2kinfo` and `tojson` tools), `docs/`, `bench/`. It is no longer an exact snapshot: an earlier `jj2000` option was removed from this crate and from the vendored source.
 `tests/parity/go/oracle/` is a Go program with its own `go.mod` that `replace`s the module with `../upstream`.
 The CI job `parity` (`.github/ci/Dockerfile`, stages `go-oracle`, `go-run`, `parity`) runs:
 
@@ -105,7 +105,7 @@ every change, so they are not kept here).
 | `decoder/security_test.go` (29), `tier2/security_test.go` (2) | `tests/security.rs`, `tests/tier2.rs`; the `hostile-*` oracle inputs |
 | `decoder/pipeline_test.go` (14/1), `tier1_pipeline_test.go` (2/1) | `tests/decode.rs`, `tests/fuzz/fuzz_targets/decode.rs` |
 | `decoder/budget_test.go` (34), `concurrency_test.go` (11), `nosimd_test.go` (1), `parallel/parallel_test.go` (1) | `tests/heap.rs`, `tests/threads.rs` and `src/parallel.rs` unit tests for those that apply; the rest, with the reason, in [Go budget, concurrency and parallel tests](#go-budget-concurrency-and-parallel-tests) |
-| `dsp/*` (47: `dwt` 8, `jj2000` 7, `kernel` 14, `kernel_amd64` 1, `nofma` 1, `nosimd` 1, `quant` 8, `rounding` 2, `sep` 5) | `src/dsp/` unit tests and the cross-tier tests in `src/dsp/simd/mod.rs`; `tests/fuzz/fuzz_targets/simd_kernels.rs`. `dsp/jj2000_test.go` (7): `TestSynth97JJ`, `TestInverseDWT97JJ`, `TestInverseDWT97JJZeroHigh`, `TestSamplesJJ` and `TestInverseDWT97JJBlockMatchesRef` are in `src/dsp/jj2000.rs` and `src/dsp/mod.rs` (the Java-model vectors are copied bit for bit); `TestSynth97JJBlock` and `TestSynth97JJSplit` test Go's block and split kernels, which this crate does not have (one JJ2000 line kernel only), so `inverse_dwt_97_jj_matches_line_by_line` checks the property they guard. The DWT tests that ran `Fused` and `Separate` (`row_kernels_match_line_transform`, `zero_high_levels_match_full_lifting`) run `JJ2000` too |
+| `dsp/*` (40: `dwt` 8, `kernel` 14, `kernel_amd64` 1, `nofma` 1, `nosimd` 1, `quant` 8, `rounding` 2, `sep` 5) | `src/dsp/` unit tests and the cross-tier tests in `src/dsp/simd/mod.rs`; `tests/fuzz/fuzz_targets/simd_kernels.rs`. |
 | `tier1/*` (9/1: `mq_test.go` 6/1, `passes_test.go` 1, `tier1_test.go` 2) | `src/tier1/` unit tests; `tests/fuzz/fuzz_targets/tier1.rs` |
 | `internal/fixture/flfixtures_test.go` (5) | N/A: the five tests regenerate `testdata/fl_*`, `vsi512_*`, `svs256_*` and the band-tile fixtures with `opj_compress`, and are skipped unless `JP2K_GENERATE_FL=1`; they test no decoder code, and the files they write are committed in `testdata/` and read by the ported decoder tests |
 | `tier2/tagtree_test.go` (6), `tier2_test.go` (26/1) | `src/tier2/tagtree.rs`, `tests/tier2.rs`; `tests/fuzz/fuzz_targets/tier2.rs` |
@@ -185,21 +185,17 @@ class and a newline), for these `<op>`:
 | `dec1` | `Decode` on a reader that returns one byte at a time (Go's `readAll` path) against `decode_reader` |
 | `r0`..`r5` | `DecodeRegion` (`hostile-*`: `r0` and `r1`) |
 | `c0`, `cA` | `DecodeComponents` of component 0, and of 0, 1, 2 |
-| `cS`, `cJ` | components 0, 1, 2 with `SeparateRounding`, and with `JJ2000` |
-| `cS0`, `cJ0` | component 0 with each |
+| `cS`, `cS0` | components 0, 1, 2, and component 0, with `SeparateRounding` |
 | `rc0`, `rcA` | `DecodeRegionComponents` of region 2 (component 0) and region 3 (0, 1, 2, `SeparateRounding`) |
-| `rcJ` | `DecodeRegionComponentsOptions` of region 3 (0, 1, 2) with `JJ2000` |
-| `open`, `openS`, `openJ` | `Open`, and `OpenOptions` with `SeparateRounding` and with `JJ2000` (`hostile-*`: `open` only). One result per call: `<op>` is `Open` plus `Config` and `Levels`; `<op>0`..`<op>3` are `DecodeRegion` of regions 2, 3, 2 again (the second call runs on what the first built) and 0 (the whole image, last), `<op>c` is `DecodeRegionComponents` of region 4. A failed call does not stop the ones after it. `Open` compares only whether it fails (besides `limit` and `internal`): Go words its header errors differently. The Image's calls compare the error class, which is the message, in full |
+| `open`, `openS` | `Open`, and `OpenOptions` with `SeparateRounding` (`hostile-*`: `open` only). One result per call: `<op>` is `Open` plus `Config` and `Levels`; `<op>0`..`<op>3` are `DecodeRegion` of regions 2, 3, 2 again (the second call runs on what the first built) and 0 (the whole image, last), `<op>c` is `DecodeRegionComponents` of region 4. A failed call does not stop the ones after it. `Open` compares only whether it fails (besides `limit` and `internal`): Go words its header errors differently. The Image's calls compare the error class, which is the message, in full |
 
-`hostile-*` inputs skip `r2`..`r5`, `openS`, `openJ`, `cS`, `cJ`, `cS0`, `cJ0`, `rc0`, `rcA`, `rcJ`: they are cheap to fail,
+`hostile-*` inputs skip `r2`..`r5`, `openS`, `cS`, `cS0`, `rc0`, `rcA`: they are cheap to fail,
 not to run a dozen times. Every other operation runs on every input whatever `Decode` returned, so
 a malformed tile-part (which fails only the regions that read it, in Go and here) and `Open`'s
 stricter header walk are compared. There is no structural gate; a known divergence would be listed
-here. There are no known divergences. `openJ` and `rcJ` (the `JJ2000` region and handle calls) are compared like
-every other op. Go computes a region with a windowed inverse DWT (one buffer per level, each window the one above grown by 4
-samples for 9/7 or 2 for 5/3, `internal/decoder/region.go`), so its `JJ2000` region can differ by 1 at an interior pixel from
-the crop of its own whole decode; this crate does the same in every rounding (`partial_dwt` in `src/decoder.rs`) and so matches
-Go's bytes, not the crop. Not compared: the message of an `Open` that fails
+here. There are no known divergences. Go computes a region with a windowed inverse DWT (one buffer per level, each window the one above grown by 4
+samples for 9/7 or 2 for 5/3, `internal/decoder/region.go`); this crate does the same in every rounding (`partial_dwt` in `src/decoder.rs`) and so matches
+Go's bytes. Not compared: the message of an `Open` that fails
 (Go's `Open` reads a skeleton of the file and words its header errors differently, so only the
 fact of failure, `limit` and `internal` are compared); `DecodeConfig` takes a cancel flag on a
 reader only (`decode_config_reader`), because Go's `DecodeConfig(io.Reader)` has no context and a

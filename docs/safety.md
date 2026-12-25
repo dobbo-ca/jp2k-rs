@@ -8,7 +8,7 @@ The f32 kernels of the 9/7 path have AVX2+FMA and AVX-512 (x86_64) and NEON (aar
 the scalar reference, picked once at first use by runtime detection (the AVX-512 tier needs avx2,
 fma, avx512f and avx512bw); `JP2K_SIMD=scalar` forces scalar, and `JP2K_SIMD=avx2` caps the tier at
 AVX2 (on aarch64 it changes nothing); `JP2K_SIMD=avx512` panics on a CPU without AVX-512 (for CI under an emulator). They are
-bit-exact with scalar (`Rounding::Fused` uses a fused multiply-add, the others a separate multiply
+bit-exact with scalar (`Rounding::Fused` uses a fused multiply-add, `Rounding::Separate` a separate multiply
 and add), so output never depends on the tier. Eight kernels: one lifting step (`d += c*(u+v)`), the
 band scale, `lift_to` and `scale_to` (the lift and the scale writing to a separate output), the inverse ICT, the
 irreversible dequantization of a code-block row, `pack_u16` (the 16-bit output samples,
@@ -22,8 +22,8 @@ reversible dequantization of a code-block row (`dequant_rev`); their adds and su
 and 5/3 rows are lifted on the split low/high bands (as Go does for 9/7) and the columns 64 at a
 time as rows of a block, so the lifting steps run over contiguous memory; the 5/3 line transform
 on interleaved samples is kept as the test oracle. Differences from Go's asm: no SSE2
-tier, no packed-column `liftN`/`scaleN` kernels (the block rows are long enough for per-row calls),
-and the JJ2000 rounding stays scalar. `cargo test` checks every available tier against scalar on pseudo-random inputs and edge
+tier and no packed-column `liftN`/`scaleN` kernels (the block rows are long enough for per-row calls).
+`cargo test` checks every available tier against scalar on pseudo-random inputs and edge
 lengths, and asserts AVX2 (x86_64) or NEON (aarch64) was detected; with `JP2K_EXPECT_AVX512=1`
 (set by CI only when the host CPU has AVX-512) it also asserts AVX-512. CI runs the tests both ways,
 lints the aarch64 target, and runs the unit tests and `tests/rounding.rs` on a native arm64 runner, with the NEON tier and with `JP2K_SIMD=scalar` (job `arm64`; the full suite runs on x86_64 in `test`).

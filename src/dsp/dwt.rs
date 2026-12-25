@@ -10,7 +10,6 @@
 #![allow(clippy::excessive_precision)]
 
 use super::Rounding;
-use super::jj2000::synth_97_jj;
 use super::simd;
 use crate::codestream::Rect;
 use crate::error::Result;
@@ -82,10 +81,10 @@ fn inverse_1d_53(a: &mut [i32], sn: usize, dn: usize, cas: usize) {
 }
 
 // T.800 F.3.8.2 lifting constants (also OpenJPEG dwt.c / pdf.js jpx.js).
-pub(super) const DWT97_ALPHA: f32 = -1.586134342059924;
-pub(super) const DWT97_BETA: f32 = -0.052980118572961;
-pub(super) const DWT97_GAMMA: f32 = 0.882911075530934;
-pub(super) const DWT97_DELTA: f32 = 0.443506852043971;
+const DWT97_ALPHA: f32 = -1.586134342059924;
+const DWT97_BETA: f32 = -0.052980118572961;
+const DWT97_GAMMA: f32 = 0.882911075530934;
+const DWT97_DELTA: f32 = 0.443506852043971;
 const DWT97_K: f32 = 1.230174104914001;
 /// OpenJPEG's decode-only high-band scale (dwt.c BUG_WEIRD_TWO_INVK): its historic literal, not
 /// 2/K computed fresh.
@@ -153,8 +152,9 @@ fn interleave<T: Copy>(dst: &mut [T], src: &[T], sn: usize, cas: usize) {
     }
 }
 
-/// How many columns a vertical pass gathers at once: 16 for the line kernels, and 64 for the
-/// 9/7 and 5/3 row kernels, whose lifting steps then run over longer contiguous rows.
+/// How many columns a vertical pass gathers at once: 16 for the line transforms of the tests, and
+/// 64 for the row kernels, whose lifting steps then run over longer contiguous rows.
+#[cfg(test)]
 const COL_BLOCK: usize = 16;
 const COL_BLOCK_97: usize = 64;
 
@@ -1015,24 +1015,6 @@ pub fn inverse_dwt_97(
     cancel: &AtomicBool,
     nw: usize,
 ) -> Result<()> {
-    if r == Rounding::JJ2000 {
-        return inverse_dwt(
-            p,
-            stride,
-            rects,
-            high,
-            budget,
-            cancel,
-            nw,
-            |mal, sn, cas, out, _| {
-                let (l, h) = mal.split_at_mut(sn);
-                synth_97_jj(out, l, h, cas);
-            },
-            COL_BLOCK,
-            None,
-            None,
-        );
-    }
     let cols = |p: &mut [f32], stride, bn, b: &mut [f32], n, cas, hi| {
         cols_97(p, stride, bn, b, n, cas, r, hi)
     };
@@ -1327,7 +1309,7 @@ mod tests {
         for (w, h) in [(1, 1), (2, 2), (3, 5), (17, 9), (33, 70), (130, 67)] {
             for (x0, y0) in [(0, 0), (1, 0), (0, 1), (3, 5)] {
                 for levels in 1..=3usize {
-                    for r in [Rounding::Fused, Rounding::Separate, Rounding::JJ2000] {
+                    for r in [Rounding::Fused, Rounding::Separate] {
                         let rs = rects(w, h, x0, y0, levels);
                         let top = rs[levels];
                         let (tw, th) = ((top.x1 - top.x0) as usize, (top.y1 - top.y0) as usize);
@@ -1350,11 +1332,6 @@ mod tests {
                             &cancel,
                             1,
                             |mal, sn, cas, out, _| {
-                                if r == Rounding::JJ2000 {
-                                    let (l, h) = mal.split_at_mut(sn);
-                                    synth_97_jj(out, l, h, cas);
-                                    return;
-                                }
                                 if mal.len() < 2 {
                                     out.copy_from_slice(mal);
                                     return;
@@ -1494,7 +1471,7 @@ mod tests {
                             got, want,
                             "5/3 {w}x{h} at ({x0},{y0}) L{levels} mask {mask:b}"
                         );
-                        for r in [Rounding::Fused, Rounding::Separate, Rounding::JJ2000] {
+                        for r in [Rounding::Fused, Rounding::Separate] {
                             let mut want = data.clone();
                             inverse_dwt_97(&mut want, tw, &rs, None, r, &mut b, &cancel, 1)
                                 .unwrap();
@@ -1549,7 +1526,7 @@ mod tests {
                         inverse_dwt_53(&mut got, tw, &rs, hi, &mut b, &cancel, nw).unwrap();
                         assert_eq!(got, want, "5/3 {w}x{h} ({x0},{y0}) nw {nw}");
                     }
-                    for r in [Rounding::Fused, Rounding::Separate, Rounding::JJ2000] {
+                    for r in [Rounding::Fused, Rounding::Separate] {
                         let mut want = floats.clone();
                         inverse_dwt_97(&mut want, tw, &rs, hi, r, &mut b, &cancel, 1).unwrap();
                         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();

@@ -1,5 +1,5 @@
-//! Ports of `internal/jp2k/rounding_test.go`: the output of the default, `separate_rounding` and
-//! `jj2000` 9/7 decodes of the fixtures, pinned by SHA-256. `separate_rounding` was checked
+//! Ports of `internal/jp2k/rounding_test.go`: the output of the default and `separate_rounding`
+//! 9/7 decodes of the fixtures, pinned by SHA-256. `separate_rounding` was checked
 //! against OpenJPEG 2.4.0 built -O2 for x86-64, so CI catches a change without that build.
 #![allow(
     clippy::needless_range_loop,
@@ -178,89 +178,6 @@ const DEFAULT: &[(&str, &[&str])] = &[
     ),
 ];
 
-const JJ2000: &[(&str, &[&str])] = &[
-    (
-        "fl_dense.j2k",
-        &[
-            "b78a9bed24874e19b7983ce4dc435492c58ff28da8dacf8a34094ee31b7bd6a2",
-            "90c2aa08e604eeccd18ffdc140ab078a5a083bdd712b6c27e4ae8b30b9673cba",
-            "d9d405d36728dcac96731d009279578076b8edc6f64930c54489dbd572d34b96",
-        ],
-    ),
-    (
-        "fl_sparse.j2k",
-        &[
-            "23801246d28e76882d1a8d96558f4e2ad9c855b57faa47835d41166a9bf0f5fc",
-            "6aacb77ab990d0513fb427eb0084e5703e30a1d95f2a816cff41a315bd55a4d7",
-            "c2b0e008ac290a0b785e5aea69419e8503ec170a4ca76237300af14b4d91a3ff",
-        ],
-    ),
-    (
-        "fl_empty.j2k",
-        &[
-            "7fdde50bdffc2402b2acf89389d8107e02a1a3eee9a1f690fcaaf5d452f934a6",
-            "6be2d753f86d6bbc3c35868903d9a57fcffdf1fe943ade15bddd07638eeb9b6c",
-            "be808f5b989691918adf0a0e5abefbf80a5613486790607fbd42d0c1f528e7e5",
-        ],
-    ),
-    (
-        "gray16x3_97_nomct.j2k",
-        &[
-            "2b7986875fc22734f2a3c75e13fe0600d4f790e6bbe76f2132bb861b282a5a52",
-            "e1f1d1d65e8dde70a567da835be983b38fa1493930066353d36a077e5a045e41",
-            "139fc7412475ad29004d105b3a336753c448882cc318ba78779791e27376292a",
-        ],
-    ),
-    (
-        "rgb8_ict_m5.j2k",
-        &[
-            "06ca68445e9fd211118ca8ab2c29b0f3d07e02cb2047f7ab74ae486eb8a3bac4",
-            "03f6dc9b7d95db9090821ab527bcfa3f1b78bbaa4a338b3b3d13a85244f54ca7",
-            "6e2e2e94321086b67ba479b9e0445badd3c4fcb437a1ffb2a3b63c7da0e282c4",
-        ],
-    ),
-    (
-        "g48x40_3c16_97.j2k",
-        &[
-            "011e295b9c7bec2a4174f7e8db0be402b56ad2632ed6fa9c13b94cef43fb1be8",
-            "1e192f294189eef19f64b486e45697f458272ff3953439ae4e0067ddc210647a",
-            "438ffedeecee261da44c9b976d5a69abe9980e85125c343e7d111f44479edde4",
-        ],
-    ),
-    (
-        "g96_3c16_97.j2k",
-        &[
-            "67e5f923fa851b004de1e2107d7f1858d219a198811bcb3fee14451a751d4552",
-            "73e69d739133a9c9643a811d69af41a3d20b2d87d08f647031f2bfe47192d5b2",
-            "367ec4716045687e8f163683abb6db3fd52e2277c33913b9fb3fb31ac080f1b6",
-        ],
-    ),
-    (
-        "svs256.j2k",
-        &[
-            "acf773f815c872385381e9943f99e2527df3a0e4bf116336b47786dbf156fe1e",
-            "126a40b67d41318b6e4aee7390ed81de3ff7672062179f5ce45ad58dcc0e6a7e",
-            "6966d7525f528e958aafc5dcafb460c76398104065335ba60384d95436ec3f40",
-        ],
-    ),
-    (
-        "vsi512_dense.j2k",
-        &["01847cecc5a5b23567c524967a79cdf247212ccd832527995480c7ddc0c2c783"],
-    ),
-    (
-        "vsi512_background.j2k",
-        &["a678e8b94419e52cdc4d059ed058176747d865823624fdd05216d26e159438e1"],
-    ),
-    (
-        "g64_97.j2k",
-        &["4dc391e18cac636e88cc9fe7b5099144a24fcb314a689e7d4296e05fdc62085f"],
-    ),
-    (
-        "t81_r40_97.j2k",
-        &["bfa4b9dcd3e950be6e2dc4ea35d3c411faa99b57af894ba4d1c207c8ccaa8b5c"],
-    ),
-];
-
 /// The default decode is checked against ICT/lift rounding by hash; the pgx bytes of each
 /// component plane are `Gray16` bytes, big-endian.
 fn plane_bytes(file: &str, n: usize, o: &Options) -> Vec<Vec<u8>> {
@@ -310,39 +227,4 @@ fn separate_rounding_fixtures() {
     let sep = plane_bytes("fl_dense.j2k", 3, &o);
     let def = plane_bytes("fl_dense.j2k", 3, &Options::default());
     assert_ne!(sep, def, "separate rounding output equals the default");
-}
-
-/// JJ2000's output is pinned, and stays within 4 levels of `separate_rounding`: a lost or
-/// doubled subband gain is a factor of 2.
-#[test]
-fn jj2000_fixtures() {
-    let o = Options {
-        jj2000: true,
-        ..Options::default()
-    };
-    check_hashes(JJ2000, &o, "jj2000");
-    let sep_o = Options {
-        separate_rounding: true,
-        ..Options::default()
-    };
-    for (file, hashes) in JJ2000 {
-        let jj = plane_bytes(file, hashes.len(), &o);
-        let sep = plane_bytes(file, hashes.len(), &sep_o);
-        let mut same = true;
-        for c in 0..jj.len() {
-            for i in (0..jj[c].len() - 1).step_by(2) {
-                let a = ((jj[c][i] as i32) << 8) | jj[c][i + 1] as i32;
-                let b = ((sep[c][i] as i32) << 8) | sep[c][i + 1] as i32;
-                assert!(
-                    (a - b).abs() <= 4,
-                    "{file} component {c} sample {}: JJ2000 {a}, separate {b}",
-                    i / 2
-                );
-                same = same && a == b;
-            }
-        }
-        if *file == "vsi512_dense.j2k" {
-            assert!(!same, "{file}: JJ2000 output equals separate rounding");
-        }
-    }
 }

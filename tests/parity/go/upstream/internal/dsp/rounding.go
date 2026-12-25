@@ -12,10 +12,6 @@ const (
 	// libvips). Its SIMD kernels never fuse; amd64 needs AVX2+FMA for
 	// them, else Go.
 	Separate
-	// JJ2000 is Separate plus JJ2000's own 9/7, dequantization gain and
-	// sample rounding (jj2000.go). Its lifts use the jj kernels and
-	// its ICT the Separate one.
-	JJ2000
 )
 
 // mulAdd is a*b + c rounded as r says.

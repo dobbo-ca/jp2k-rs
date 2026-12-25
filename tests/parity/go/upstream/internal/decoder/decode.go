@@ -314,11 +314,6 @@ func inverseDWT97SepNoEmit(f []float32, st int, rs []codestream.SubbandRect, h [
 	dsp.InverseDWT97(f, st, rs, h, sc, nw, d, nil, dsp.Separate)
 }
 
-// inverseDWT97JJNoEmit is inverseDWT97NoEmit with dsp.JJ2000.
-func inverseDWT97JJNoEmit(f []float32, st int, rs []codestream.SubbandRect, h []bool, sc *[][]float32, nw int, d <-chan struct{}) {
-	dsp.InverseDWT97(f, st, rs, h, sc, nw, d, nil, dsp.JJ2000)
-}
-
 func decodeComponent(cs *codestream.Codestream, tg *tier2.TileGeom, tileData []byte, groups []*cbGroup, tileIdx uint16, comp int, style codestream.CodingStyle, p *plane, top int, win codestream.SubbandRect) error {
 	q := codestream.QuantFor(cs, tileIdx, comp)
 	precision := int(cs.SIZ.Components[comp].Precision)
@@ -387,10 +382,6 @@ func decodeComponent(cs *codestream.Codestream, tg *tier2.TileGeom, tileData []b
 			delta, mb, err := dsp.StepSize(q, g.res, dsp.SubbandType(cb.Subband), precision, p.rev)
 			if err != nil {
 				return err
-			}
-			if p.round == dsp.JJ2000 {
-				// JJ2000 keeps T.800 E-3's gain: 2 for HL, LH, 4 for HH.
-				delta *= float64(int(1) << ((cb.Subband + 1) / 2))
 			}
 			*s = step{delta, mb, true}
 		}
@@ -469,8 +460,6 @@ func decodeComponent(cs *codestream.Codestream, tg *tier2.TileGeom, tileData []b
 			switch p.round {
 			case dsp.Separate:
 				idwt = inverseDWT97SepNoEmit
-			case dsp.JJ2000:
-				idwt = inverseDWT97JJNoEmit
 			}
 			p.f = partialDWT(byLevel(p.lvF, top), wins, high, &p.dwtF, p.nw, p.done, idwt)
 		}
@@ -991,11 +980,9 @@ func decodeImage(ctx context.Context, t *ticket, cs *codestream.Codestream, data
 				bufs[wk] = make([]int32, tw)
 			}
 			row := bufs[wk][:tw]
-			jj := p.round == dsp.JJ2000
-			fused := o != nil && !p.rev && !jj && canvas[c] == nil && o.wide && prec >= 9 && uint8(prec) == o.precision
-			plane16 := o == nil && !p.rev && !jj && prec == 16 // Expand16 is identity at 16
-			planeP := o == nil && !p.rev && !jj && canvas[c] == nil && prec >= 1 && prec < 16
-			planeJJ := o == nil && !p.rev && jj && canvas[c] == nil
+			fused := o != nil && !p.rev && canvas[c] == nil && o.wide && prec >= 9 && uint8(prec) == o.precision
+			plane16 := o == nil && !p.rev && prec == 16 // Expand16 is identity at 16
+			planeP := o == nil && !p.rev && canvas[c] == nil && prec >= 1 && prec < 16
 			for y := y0; y < y1; y++ {
 				a := p.off + y*p.stride
 				if fused {
@@ -1010,15 +997,9 @@ func decodeImage(ctx context.Context, t *ticket, cs *codestream.Codestream, data
 					dsp.PackP16(outPlanes[c].Pix[(oy+y)*outPlanes[c].Stride+2*ox:], p.f[a:a+tw], prec)
 					continue
 				}
-				if planeJJ {
-					dsp.PackJJ16(outPlanes[c].Pix[(oy+y)*outPlanes[c].Stride+2*ox:], p.f[a:a+tw], prec)
-					continue
-				}
 				switch {
 				case p.rev:
 					dsp.SamplesR(row, p.i[a:a+tw], prec, signed)
-				case jj:
-					dsp.SamplesJJ(row, p.f[a:a+tw], prec)
 				default:
 					dsp.SamplesF(row, p.f[a:a+tw], prec)
 				}

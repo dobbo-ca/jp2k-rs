@@ -72,7 +72,7 @@ fn reader_failure_is_io() {
     );
 }
 
-/// `decode_region` with `separate_rounding` or `jj2000` is `Image::open` with the same options
+/// `decode_region` with `separate_rounding` is `Image::open` with the same options
 /// and `Image::decode_region`, for every region and rounding.
 #[test]
 fn decode_region_matches_opened_image_in_every_rounding() {
@@ -98,10 +98,9 @@ fn decode_region_matches_opened_image_in_every_rounding() {
     ];
     for name in ["region_rgb_97.j2k", "region_gray_97.j2k", "g64_97.j2k"] {
         let data = read(name);
-        for (separate_rounding, jj2000) in [(false, false), (true, false), (false, true)] {
+        for separate_rounding in [false, true] {
             let o = Options {
                 separate_rounding,
-                jj2000,
                 ..Options::default()
             };
             let image = Image::open(&data, &o, &nc()).unwrap();
@@ -111,7 +110,7 @@ fn decode_region_matches_opened_image_in_every_rounding() {
                     let b = image.decode_region(rect, reduce, &nc());
                     assert_eq!(
                         a, b,
-                        "{name} {rect:?} reduce {reduce} sep {separate_rounding} jj {jj2000}"
+                        "{name} {rect:?} reduce {reduce} sep {separate_rounding}"
                     );
                 }
             }

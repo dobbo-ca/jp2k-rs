@@ -209,10 +209,9 @@ fn pool() -> Option<ThreadPool> {
         .clone()
 }
 
-fn opts(limits: Limits, separate_rounding: bool, jj2000: bool) -> Options {
+fn opts(limits: Limits, separate_rounding: bool) -> Options {
     Options {
         separate_rounding,
-        jj2000,
         limits,
         pool: pool(),
         per_call_pool: threads_mode() == "percall",
@@ -232,7 +231,7 @@ fn run_input(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
         },
         ..Limits::default()
     };
-    let plain = opts(limits, false, false);
+    let plain = opts(limits, false);
 
     let cfg = jp2k::decode_config(data, &limits);
     w.write("cfg", cfg.as_ref().map(describe_cfg).map_err(Error::clone))?;
@@ -294,10 +293,8 @@ fn run_input(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     planes("c0", &[0], &plain)?;
     planes("cA", &all, &plain)?;
     if !hostile {
-        planes("cS", &all, &opts(limits, true, false))?;
-        planes("cJ", &all, &opts(limits, false, true))?;
-        planes("cS0", &[0], &opts(limits, true, false))?;
-        planes("cJ0", &[0], &opts(limits, false, true))?;
+        planes("cS", &all, &opts(limits, true))?;
+        planes("cS0", &[0], &opts(limits, true))?;
     }
     let region_planes = |op: &str, r: &Region, comps: &[usize], o: &Options| {
         let ps = jp2k::decode_region_components(data, r.rect, r.reduce, comps, o, &cancel);
@@ -310,15 +307,13 @@ fn run_input(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     };
     if !hostile {
         region_planes("rc0", &rs[2], &[0], &plain)?;
-        region_planes("rcA", &rs[3], &all, &opts(limits, true, false))?;
-        region_planes("rcJ", &rs[3], &all, &opts(limits, false, true))?;
+        region_planes("rcA", &rs[3], &all, &opts(limits, true))?;
     }
 
-    // An Image opened once and used for several regions, plain and with each rounding mode.
+    // An Image opened once and used for several regions, plain and with separate rounding.
     open_ops(&w, data, &rs, "open", &plain, &cancel)?;
     if !hostile {
-        open_ops(&w, data, &rs, "openS", &opts(limits, true, false), &cancel)?;
-        open_ops(&w, data, &rs, "openJ", &opts(limits, false, true), &cancel)?;
+        open_ops(&w, data, &rs, "openS", &opts(limits, true), &cancel)?;
     }
     Ok(())
 }

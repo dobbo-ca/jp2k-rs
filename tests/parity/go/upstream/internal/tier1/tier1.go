@@ -255,7 +255,7 @@ func (t *State) sig(f uint32, i int, ci uint, s uint32, vsc bool) uint32 {
 // significancePropagationPassRaw is the selective-bypass (0x01) counterpart
 // of significancePropagationPass: the ZC decision is a plain bit and, on a
 // hit, the sign is a second plain bit with no sign-prediction XOR (T.800
-// D.4 / JJ2000 rawSigProgPass).
+// D.4).
 func (t *State) significancePropagationPassRaw(raw *rawDecoder, out []int32, plane int, vsc bool) {
 	fl, w := t.flags, t.w
 	one := int32(1) << uint(plane)

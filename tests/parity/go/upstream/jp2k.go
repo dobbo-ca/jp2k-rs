@@ -39,7 +39,6 @@ type (
 	// the default rounds each multiply-add once, matching opj_decompress
 	// where its compiler contracts them (arm64). Both give the same bytes
 	// on every architecture; SeparateRounding runs Go kernels only. Its
-	// JJ2000 field reproduces the JJ2000 decode that Bio-Formats uses. Its
 	// Workers field caps the goroutines one decode uses; 0 or less
 	// means GOMAXPROCS. Output does not depend on it.
 	Options = ijp2k.Options
