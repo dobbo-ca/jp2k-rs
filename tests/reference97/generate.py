@@ -26,23 +26,24 @@ def cases():
         def case(tag, pattern, w, h, args=""):
             return f"{f}_{tag}", pattern, w, h, comps, prec, args.split()
 
+        # opj_compress refuses more resolutions than the tile size allows: give small images a large tile.
         for w, h in [(1, 1), (1, 17), (17, 1), (2, 2), (3, 5), (5, 3), (64, 64)]:
-            yield case(f"size_{w}x{h}", "mixed", w, h)
+            yield case(f"size_{w}x{h}", "mixed", w, h, "-t 64,64")
         for n in (1, 2, 3, 4, 6, 7):
-            yield case(f"res{n}", "mixed", 61, 47, f"-n {n}")
+            yield case(f"res{n}", "mixed", 61, 47, f"-t 64,64 -n {n}")
         for r in (5, 20, 60):
             yield case(f"rate{r}", "mixed", 96, 80, f"-r {r}")
         yield case("layers", "mixed", 61, 47, "-r 40,15,4")
         yield case("tiles_32x32", "mixed", 75, 66, "-t 32,32 -n 4")
         yield case("tiles_25x37", "mixed", 75, 66, "-t 25,37 -n 3 -r 6")
         yield case("origin_3_5", "mixed", 45, 38, "-d 3,5")
-        yield case("origin_1_1_1x9", "mixed", 1, 9, "-d 1,1")
-        yield case("origin_1_1_9x1", "mixed", 9, 1, "-d 1,1")
+        yield case("origin_1_1_1x9", "mixed", 1, 9, "-d 1,1 -t 64,64")
+        yield case("origin_1_1_9x1", "mixed", 9, 1, "-d 1,1 -t 64,64")
         yield case("origin_tiles", "mixed", 71, 58, "-d 7,4 -t 32,32 -T 3,1 -n 4")
         yield case("origin_tiles_lossy", "mixed", 71, 58, "-d 18,33 -t 29,40 -T 5,2 -n 5 -r 6")
         yield case("noise", "noise", 40, 40)
         yield case("extremes", "extremes", 40, 40, "-r 8")
-        yield case("flat", "flat", 33, 21)
+        yield case("flat", "flat", 33, 21, "-n 4")
         if comps == 3:
             yield case("nomct", "mixed", 61, 47, "-mct 0")
     yield "grey16_large", "mixed", 255, 193, 1, 16, "-r 8".split()
