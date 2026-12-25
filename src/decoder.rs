@@ -1233,15 +1233,26 @@ impl OutFmt {
     }
 
     fn put_chan_f16(&self, pix: &mut [u8], off: usize, ch: usize, v: &[f32]) {
+        // The wide formats have 2 or 8 bytes a pixel: with the size a constant the store loop has
+        // no length tests, and the 2-byte one vectorizes.
+        fn store<const BPP: usize>(pix: &mut [u8], at: usize, v: &[u16]) {
+            for (px, &s) in pix.as_chunks_mut::<BPP>().0.iter_mut().zip(v) {
+                px[at..at + 2].copy_from_slice(&s.to_be_bytes());
+            }
+        }
         let mut tmp = [0u16; 256];
-        let mut at = off + 2 * ch;
-        for v in v.chunks(tmp.len()) {
+        let pix = &mut pix[off..off + self.bpp * v.len()];
+        for (pix, v) in pix
+            .chunks_mut(self.bpp * tmp.len())
+            .zip(v.chunks(tmp.len()))
+        {
             let t = &mut tmp[..v.len()];
             dsp::pack_u16(t, v, 16);
-            for (px, &s) in pix[at..].chunks_mut(self.bpp).zip(t.iter()) {
-                px[..2].copy_from_slice(&s.to_be_bytes());
+            if self.bpp == 2 {
+                store::<2>(pix, 0, t);
+            } else {
+                store::<8>(pix, 2 * ch, t);
             }
-            at += v.len() * self.bpp;
         }
     }
 
