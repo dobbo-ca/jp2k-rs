@@ -2,7 +2,7 @@
 name: reference97
 on:
   workflow_dispatch:
-  pull_request:
+  push: { branches: [pdfstack-reference97-0c82] }
 permissions:
   contents: read
 concurrency:
@@ -40,3 +40,8 @@ jobs:
           java -version
           t="$RUNNER_TEMP/tools"
           python3 tests/reference97/generate.py "$t/openjpeg" "$t/jpeg2000.jar:$t/core.jar" "$RUNNER_TEMP/data"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: reference97
+          path: ${{ runner.temp }}/data
