@@ -45,6 +45,7 @@ public class Decode {
         Raster r;
         try (ImageInputStream stream = ImageIO.createImageInputStream(in)) {
             reader.setInput(stream);
+            if (period == 1) System.out.println(in.getName() + " images " + reader.getNumImages(true) + " size " + reader.getWidth(0) + "x" + reader.getHeight(0) + " thumbs " + reader.getNumThumbnails(0) + " rendersize " + reader.getDefaultReadParam().canSetSourceRenderSize() + " raster " + reader.canReadRaster() + " tile " + reader.getTileWidth(0) + "x" + reader.getTileHeight(0));
             ImageReadParam param = reader.getDefaultReadParam();
             param.setSourceSubsampling(period, period, 0, 0);
             r = reader.canReadRaster() ? reader.readRaster(0, param) : reader.read(0, param).getRaster();

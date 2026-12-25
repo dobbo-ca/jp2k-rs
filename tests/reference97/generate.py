@@ -141,6 +141,20 @@ def main():
                 d = [abs(p - q) for p, q in zip(mine, b)]
                 opjs.append(f"r{r}: n={len(mine)}/{len(b)} max={max(d, default=-1)} mean={sum(d) / max(1, len(d)):.3f}")
             print(name, period, *got, "|", w, h, comps, prec, "|", *opjs)
+            gw, gh = int(got[0]), int(got[1])
+            if period == 1: full = mine; fw = gw; fh = gh
+            if period > 1:
+                dec = [full[c * fw * fh + y * fw + x] for c in range(comps) for y in range(0, fh, period) for x in range(0, fw, period)]
+                print('  DECIM', name, period, len(dec) == len(mine), list(mine) == dec)
+            if period == 1 and (gw, gh) != (w, h):
+                best = []
+                for oy in range(gh - h + 1):
+                    for ox in range(gw - w + 1):
+                        d = [abs(mine[c * gw * gh + (y + oy) * gw + x + ox] - b[c * w * h + y * w + x]) for c in range(comps) for y in range(h) for x in range(w)]
+                        best.append((sum(d) / len(d), max(d), ox, oy))
+                m, mx, ox, oy = min(best)
+                pad = {mine[c * gw * gh + y * gw + x] for c in range(comps) for y in range(gh) for x in range(gw) if not (ox <= x < ox + w and oy <= y < oy + h)}
+                print('  ALIGN', name, args, m, mx, ox, oy, 'pad', sorted(pad)[:8], len(pad))
 
 
 if __name__ == "__main__":
