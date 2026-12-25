@@ -135,6 +135,8 @@ def main():
             x0, y0 = map(int, args[args.index("-d") + 1].split(",")) if "-d" in args else (0, 0)
             if (rw, rh, int(bands)) != (x0 + w, y0 + h, comps):
                 sys.exit(f"{name}: raster {rw}x{rh}x{bands}")
+            if (sign, got) == ("s", "u8"):
+                got = "s8"  # a byte raster has no sign: the bytes are two's complement
             raster = unpack(file.read_bytes(), got)
             mine = [raster[(c * rh + y) * rw + x] for c in range(comps) for y in range(y0, rh) for x in range(x0, rw)]
             if sum(map(abs, mine)) != sum(map(abs, raster)):
@@ -143,10 +145,11 @@ def main():
 
             run("opj_decompress", "-i", j2k, "-o", raw)
             ref = unpack(raw.read_bytes(), kind)
+            if sign == "s":  # opj_decompress leaves the bits above the precision 0
+                ref = [v - (1 << prec) if v >= 1 << (prec - 1) else v for v in ref]
             diff = [abs(a - b) for a, b in zip(mine, ref, strict=True)]
             print(f"{name}: {got}, against opj_decompress: max {max(diff)}, mean {sum(diff) / len(diff):.3f}")
-            if sign == "s": print("   SIGNED", got, list(mine[:8]), list(ref[:8]))
-            elif max(diff) > 8 or sum(diff) / len(diff) > 1.5:
+            if max(diff) > 8 or sum(diff) / len(diff) > 1.5:
                 sys.exit(f"{name}: not close to opj_decompress")
             identical += max(diff) == 0
             rows.append("\t".join(map(str, (
