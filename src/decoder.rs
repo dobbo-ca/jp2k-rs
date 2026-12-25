@@ -248,6 +248,23 @@ struct PlaneBuf {
     charged: usize,
 }
 
+impl PlaneBuf {
+    /// Replaces each 9/7 sample of the window with `f(sample)` cut to an integer toward zero, for
+    /// `Rounding::Jj2000`: the output conversions leave integers as they are.
+    // ponytail: one thread; give it the caller's threads if a jj2000 decode shows it in a profile.
+    fn cut(&mut self, f: impl Fn(f32) -> f32) {
+        if self.rev || self.w == 0 {
+            return;
+        }
+        let (w, h) = (self.w, self.h);
+        for row in self.f[self.off..].chunks_mut(self.stride).take(h) {
+            for v in &mut row[..w] {
+                *v = f(*v) as i32 as f32;
+            }
+        }
+    }
+}
+
 /// Caps a decode's tier-1 work, the sum over its code-blocks of coding passes times samples, at
 /// `T1_WORK_PER_BYTE` per input byte plus `T1_WORK_SLACK`. That is over ten times the most any
 /// legitimate file tested needs.
@@ -581,7 +598,7 @@ fn decode_component(
     // the level above reads (`dwt_windows`); else one plane in Mallat layout, transformed in
     // place.
     let mut wbuf = [Rect::default(); MAX_RES];
-    let wins = dwt_levels(tc, top, win, rev, &mut wbuf)?;
+    let wins = dwt_levels(tc, top, win, rev, round, &mut wbuf)?;
     let top_rect = tc.resolutions[top].rect;
     let dim = |r: &Rect| -> Result<(usize, usize)> {
         Ok((
@@ -1461,17 +1478,30 @@ fn tile_touches(siz: &Siz, tile: u16, comp_win: &[Rect], reduce: u32) -> bool {
 /// window of resolution `top`, comes out exact. A level computed on a window instead of the
 /// whole resolution is wrong only within `reach` samples of a window edge that is not a real
 /// resolution edge, so each window is the one above grown by `reach`, and the level below must
-/// supply its low-pass half. `wins` has `top + 1` entries.
-fn dwt_windows(tc: &tier2::TileComponent, top: usize, win: Rect, reach: i64, wins: &mut [Rect]) {
+/// supply its low-pass half. `wins` has `top + 1` entries. With `align` each window starts on
+/// the parity of its resolution's origin, which `Rounding::Jj2000` needs.
+fn dwt_windows(
+    tc: &tier2::TileComponent,
+    top: usize,
+    win: Rect,
+    reach: i64,
+    align: bool,
+    wins: &mut [Rect],
+) {
     let mut n = win;
     for r in (1..=top).rev() {
-        let e = Rect {
+        let whole = &tc.resolutions[r].rect;
+        let mut e = Rect {
             x0: n.x0 - reach,
             y0: n.y0 - reach,
             x1: n.x1 + reach,
             y1: n.y1 + reach,
         }
-        .intersect(&tc.resolutions[r].rect);
+        .intersect(whole);
+        if align {
+            e.x0 -= (e.x0 - whole.x0) & 1;
+            e.y0 -= (e.y0 - whole.y0) & 1;
+        }
         wins[r] = e;
         n = Rect {
             x0: (e.x0 + 1) >> 1,
@@ -1490,6 +1520,7 @@ fn dwt_levels<'b>(
     top: usize,
     win: Rect,
     rev: bool,
+    round: Rounding,
     buf: &'b mut [Rect; MAX_RES],
 ) -> Result<Option<&'b [Rect]>> {
     if win.empty() {
@@ -1502,7 +1533,8 @@ fn dwt_levels<'b>(
     let ws = buf
         .get_mut(..=top)
         .ok_or_else(|| invalid!("more than {MAX_RES} resolutions"))?;
-    dwt_windows(tc, top, win, reach, ws);
+    let align = !rev && round == Rounding::Jj2000;
+    dwt_windows(tc, top, win, reach, align, ws);
     Ok(Some(&*ws))
 }
 
@@ -1515,6 +1547,7 @@ fn tile_windows(
     tg: &TileGeom,
     tile_idx: u16,
     rev: &dyn Fn(usize) -> bool,
+    round: Rounding,
     comp_win: &[Rect],
     reduce: u32,
     full: bool,
@@ -1550,7 +1583,7 @@ fn tile_windows(
     want.wins.truncate(num_comps);
     for c in 0..num_comps {
         let mut buf = [Rect::default(); MAX_RES];
-        let ws = dwt_levels(&tg.comps[c], tops[c], wins[c], rev(c), &mut buf)?;
+        let ws = dwt_levels(&tg.comps[c], tops[c], wins[c], rev(c), round, &mut buf)?;
         if c == want.wins.len() {
             want.wins.push(None);
         }
@@ -2113,6 +2146,7 @@ fn decode_image_once(
                 tg,
                 tile_idx,
                 &|c| style(c).transformation == 1,
+                round,
                 comp_win,
                 reg.reduce,
                 full,
@@ -2144,6 +2178,7 @@ fn decode_image_once(
                 "tile {tile_idx}: array-based multiple component transform (MCT=2) not supported"
             ));
         }
+        let mixes = mct == 1 && num_comps >= 3;
         let decode_into = |c: usize, lane: &mut Lane| -> Result<PlaneBuf> {
             let mut groups = std::mem::take(&mut lane.scratch.groups);
             let charged = group_code_blocks(pkts, c, &mut lane.budget, &mut groups)?;
@@ -2155,7 +2190,7 @@ fn decode_image_once(
                 groups.index = HashMap::new();
             }
             let (top, win) = (lane.scratch.tops[c], lane.scratch.wins[c]);
-            let p = decode_component(
+            let mut p = decode_component(
                 cs,
                 tg,
                 &tile_data,
@@ -2183,6 +2218,20 @@ fn decode_image_once(
                     lane.scratch.jobs = Vec::new();
                 }
             }
+            if let Ok(p) = &mut p
+                && round == Rounding::Jj2000
+            {
+                // The reference decoder cuts the samples of a component without wavelet levels
+                // to integers, before the colour transform if there is one, and those of a
+                // component beside that transform (alpha). It rounds the others to nearest,
+                // halves away from zero, except those the ICT mixes, which stay as they are
+                // until `mct_rows`.
+                if tg.comps[c].num_resolutions == 1 || (mixes && c >= 3) {
+                    p.cut(|v| v);
+                } else if !mixes {
+                    p.cut(|v| v + 0.5f32.copysign(v));
+                }
+            }
             p
         };
         let nwl = lane.nw;
@@ -2192,7 +2241,7 @@ fn decode_image_once(
         // it rather than erroring otherwise, and picks RCT vs ICT from component 0's filter
         // alone. A component 1/2 whose effective filter disagrees with component 0 can't be
         // mixed by either transform, so that's an error rather than a silent guess.
-        if mct == 1 && num_comps >= 3 {
+        if mixes {
             // The inverse transforms mix components 0-2 sample-for-sample, so they need
             // equal-size windows.
             let wins = &lane.scratch.wins;
@@ -2226,6 +2275,12 @@ fn decode_image_once(
                 &acct,
                 cancel,
             )?;
+            if round == Rounding::Jj2000 {
+                // Not to nearest: a negative sum is cut toward zero too.
+                for p in [&mut p0, &mut p1, &mut p2] {
+                    p.cut(|v| v + 0.5);
+                }
+            }
             for (c, p) in [&p0, &p1, &p2].into_iter().enumerate() {
                 emit(
                     c,
@@ -2339,7 +2394,7 @@ fn decode_image_once(
             for &t in &tile_order[done..] {
                 let mark = budget.held();
                 plan_tile(
-                    cs, data, t, comp_win, reg.reduce, full, &mut cur, cancel, budget,
+                    cs, data, t, round, comp_win, reg.reduce, full, &mut cur, cancel, budget,
                 )?;
                 budget.release_to(mark);
             }
@@ -2420,6 +2475,7 @@ fn plan_tile(
     cs: &Codestream,
     data: &[u8],
     tile_idx: u16,
+    round: Rounding,
     comp_win: &[Rect],
     reduce: u32,
     full: bool,
@@ -2440,6 +2496,7 @@ fn plan_tile(
             tg,
             tile_idx,
             &rev,
+            round,
             comp_win,
             reduce,
             full,

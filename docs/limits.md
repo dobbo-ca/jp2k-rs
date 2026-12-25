@@ -129,8 +129,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `decode_reader` and `decode_config_reader` take a `std::io::Read`. `Raster` has the byte layout
 of Go's `image` package (`Gray`, `Gray16`, `RGBA`, `RGBA64`, `NRGBA`, `NRGBA64`; 16-bit channels
-big-endian); `Plane` holds `u16` samples. `Options { separate_rounding, limits, pool }` has three
+big-endian); `Plane` holds `u16` samples. `Options { separate_rounding, jj2000, limits, pool }` has four
 documented fields and a hidden `per_call_pool` field for tests (a struct literal needs
 `..Options::default()`): `separate_rounding` is Go's `SeparateRounding`, bit-exact with Go
-(`tests/rounding.rs` pins the SHA-256 of the 9/7 fixtures with and without it); `limits` and `pool` replace
+(`tests/rounding.rs` pins the SHA-256 of the 9/7 fixtures with and without it); `jj2000` gives 9/7
+decodes the samples of the original JJ2000 decoder (below); `limits` and `pool` replace
 Go's `Workers` and memory budget (see above).
+
+### `jj2000`
+
+Off by default. With it a 9/7 decode returns, sample for sample, what `jai-imageio-jpeg2000` 1.4.0
+returns (`tests/jj2000.rs` compares every image of `tests/reference97`). The arithmetic was worked
+out from that decoder's output alone. It is f32 throughout, each multiply and add rounded:
+
+- a coefficient is `(magnitude + 0.5) * step`, or the middle of the undecoded range if bit-planes
+  are missing, as in the default decode;
+- each level runs rows, then columns, with T.800's four lifting steps `d - c * (a + b)`. The low
+  band is divided by the f32 `1/K`, the high band by the f32 `K`. If the resolution starts at an
+  even coordinate the first step is `d - (delta * (a + b)) / K`, on the unscaled high band; if odd,
+  the high band is scaled first;
+- a component without wavelet levels is cut to integers, toward zero, before anything else;
+- the colour transform is the default one with separate rounding, then `trunc(v + 0.5)`; a 4th
+  component beside it is `trunc(v)`; without the colour transform, `v` rounds to nearest, halves
+  away from zero.
+
+Not copied from that decoder: it conceals code-blocks whose segmentation symbols do not match
+(seen in truncated files with `SEGSYM`), and it can return zeros for the 4th component of a tiled
+image that uses the colour transform. Not compared: reduced decodes, which it cannot make.

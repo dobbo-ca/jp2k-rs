@@ -516,6 +516,100 @@ fn cols_97(
     }
 }
 
+// The band scales of the `Jj2000` 9/7 transform, as divisors: dividing by them does not always
+// round as multiplying by the other scale does, and the reference output shows a division. K / 2
+// and not K for the high band, for the gain the dequantizer leaves out (`DWT97_TWO_INV_K`); a
+// factor of 2 is exact.
+const JJ_LOW_DIV: f32 = 0.8128930661159609; // 1 / K
+const JJ_HIGH_DIV: f32 = DWT97_K / 2.0;
+
+/// The delta step of a `Jj2000` line of even origin, on high samples not scaled yet:
+/// `d - delta * (a + b) / (K / 2)`, multiplied first. On an odd origin the high band is scaled
+/// before the step, as in `row_97`; the two round differently.
+fn jj_delta(d: f32, a: f32, b: f32) -> f32 {
+    d - DWT97_DELTA * (a + b) / JJ_HIGH_DIV
+}
+
+fn jj_delta_row(d: &mut [f32], u: &[f32], v: &[f32]) {
+    for ((d, &a), &b) in d.iter_mut().zip(u).zip(v) {
+        *d = jj_delta(*d, a, b);
+    }
+}
+
+fn divide(x: &mut [f32], k: f32) {
+    for x in x {
+        *x /= k;
+    }
+}
+
+/// `row_97` for `Rounding::Jj2000`. `cas` must be the origin parity of the resolution itself,
+/// which picks the order of the first step.
+fn row_jj(mal: &mut [f32], sn: usize, cas: usize, out: &mut [f32]) {
+    if mal.len() < 2 {
+        out.copy_from_slice(mal);
+        return;
+    }
+    let r = Rounding::Jj2000;
+    let (l, h) = mal.split_at_mut(sn);
+    let (lo, ho) = (cas as isize - 1, -(cas as isize));
+    divide(l, JJ_LOW_DIV);
+    if cas == 0 {
+        lift_split(l, h, lo, jj_delta, jj_delta_row);
+        divide(h, JJ_HIGH_DIV);
+    } else {
+        divide(h, JJ_HIGH_DIV);
+        lift_split_97(l, h, lo, -DWT97_DELTA, r);
+    }
+    lift_split_97(h, l, ho, -DWT97_GAMMA, r);
+    lift_split_97(l, h, lo, -DWT97_BETA, r);
+    lift_split_97(h, l, ho, -DWT97_ALPHA, r);
+    zip(out, l, h, cas);
+}
+
+/// `row_jj` down `bn` columns of `p` at once, in the block `b` of `n * bn` samples.
+fn cols_jj(p: &mut [f32], stride: usize, bn: usize, b: &mut [f32], n: usize, cas: usize) {
+    if n < 2 {
+        return;
+    }
+    let (sn, _) = sn_dn(n, cas);
+    for i in 0..n {
+        let q = if i < sn {
+            cas + 2 * i
+        } else {
+            1 - cas + 2 * (i - sn)
+        };
+        let row = &mut b[q * bn..(q + 1) * bn];
+        row.copy_from_slice(&p[i * stride..i * stride + bn]);
+        if i < sn {
+            divide(row, JJ_LOW_DIV);
+        } else if cas == 1 {
+            divide(row, JJ_HIGH_DIV);
+        }
+    }
+    let r = Rounding::Jj2000;
+    for (k, c) in [DWT97_DELTA, DWT97_GAMMA, DWT97_BETA, DWT97_ALPHA]
+        .into_iter()
+        .enumerate()
+    {
+        for j in ((cas + k) % 2..n).step_by(2) {
+            let (ju, jv) = (mirror(j as i64 - 1, n), mirror(j as i64 + 1, n));
+            if k == 0 && cas == 0 {
+                lift_row(b, bn, j, ju, jv, jj_delta_row);
+            } else {
+                lift_row(b, bn, j, ju, jv, |d, u, v| simd::lift(d, u, v, -c, r));
+            }
+        }
+        if k == 0 && cas == 0 {
+            for j in (1..n).step_by(2) {
+                divide(&mut b[j * bn..(j + 1) * bn], JJ_HIGH_DIV);
+            }
+        }
+    }
+    for j in 0..n {
+        p[j * stride..j * stride + bn].copy_from_slice(&b[j * bn..(j + 1) * bn]);
+    }
+}
+
 /// The 5/3 vertical pass over `bn` columns of `p` at once: the Mallat rows go to the block `b`,
 /// each step of `row_53` is a kernel call over a whole row of it (the neighbour rows clamped on
 /// the band indices, as `inverse_1d_53` does), and row `i` of the block goes back to its
@@ -1004,7 +1098,8 @@ pub fn inverse_dwt_53(
     )
 }
 
-/// Reconstructs one irreversible tile component in place, rounding as `r` says.
+/// Reconstructs one irreversible tile component in place, rounding as `r` says. With `Jj2000`
+/// the parity of each rect's origin must be that of the whole resolution's.
 pub fn inverse_dwt_97(
     p: &mut [f32],
     stride: usize,
@@ -1015,6 +1110,24 @@ pub fn inverse_dwt_97(
     cancel: &AtomicBool,
     nw: usize,
 ) -> Result<()> {
+    if r == Rounding::Jj2000 {
+        let cols = |p: &mut [f32], stride, bn, b: &mut [f32], n, cas, _: bool| {
+            cols_jj(p, stride, bn, b, n, cas)
+        };
+        return inverse_dwt(
+            p,
+            stride,
+            rects,
+            high,
+            budget,
+            cancel,
+            nw,
+            |mal, sn, cas, out, _| row_jj(mal, sn, cas, out),
+            COL_BLOCK_97,
+            Some(&cols),
+            None,
+        );
+    }
     let cols = |p: &mut [f32], stride, bn, b: &mut [f32], n, cas, hi| {
         cols_97(p, stride, bn, b, n, cas, r, hi)
     };

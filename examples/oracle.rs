@@ -212,6 +212,7 @@ fn pool() -> Option<ThreadPool> {
 fn opts(limits: Limits, separate_rounding: bool) -> Options {
     Options {
         separate_rounding,
+        jj2000: false,
         limits,
         pool: pool(),
         per_call_pool: threads_mode() == "percall",

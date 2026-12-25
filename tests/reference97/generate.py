@@ -50,6 +50,7 @@ def cases():
             yield case("nomct", "mixed", 61, 47, "-mct 0")
     yield "grey16_large", "mixed", 255, 193, 1, 16, "u", "-r 8".split()
     yield "rgb8_large", "mixed", 255, 193, 3, 8, "u", "-r 10".split()
+    yield "rgba8", "mixed", 61, 47, 4, 8, "u", []
 
 
 def image(pattern, w, h, comps, prec):

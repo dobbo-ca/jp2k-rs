@@ -1,8 +1,8 @@
 # Reference decodes of irreversible 9/7 images
 
-Test data only: 173 small JPEG 2000 codestreams that use the irreversible 9/7 transform, and for each
+Test data only: 174 small JPEG 2000 codestreams that use the irreversible 9/7 transform, and for each
 one the exact samples that the original JJ2000 decoder returns. A decoder that claims the same output
-must match them byte for byte. No test in this repository uses them yet.
+must match them byte for byte; `tests/jj2000.rs` holds `Options::jj2000` to that.
 
 ## Files
 
@@ -14,7 +14,7 @@ must match them byte for byte. No test in this repository uses them yet.
   `le` is little-endian), sha256 of the `.j2k` file, sha256 of the `.raw` file, and the `opj_compress`
   arguments.
 
-They cover 8, 12 and 16 bits, grey and RGB (with and without the component transform), signed samples,
+They cover 8, 12 and 16 bits, grey and RGB (with and without the component transform), one RGBA, signed samples,
 sizes from 1x1 to 255x193, 1 to 7 resolutions (`-n`), tiles, image and tile origins off zero, several
 rates and layers.
 

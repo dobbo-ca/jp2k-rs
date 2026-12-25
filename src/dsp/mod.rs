@@ -24,6 +24,9 @@ pub enum Rounding {
     /// Rounds the product and then the sum, as OpenJPEG built for x86-64 without contraction
     /// does (Ubuntu's libopenjp2, and so libvips).
     Separate,
+    /// `Separate`, with the band scaling and the final rounding of the reference decoder of
+    /// `tests/reference97` (`Options::jj2000`).
+    Jj2000,
 }
 
 impl Rounding {
