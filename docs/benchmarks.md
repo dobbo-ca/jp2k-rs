@@ -176,8 +176,7 @@ Earlier runs failed the gate on their first run and passed when the same commit 
 again (svs256 `c0` 1.12 at a single thread; fl 1.23 and 1.27 at default threads). So a single run's ratio near 1.10 is noise
 plus margin, not a stable figure.
 
-`pgo.yml` (dispatch only) times the bench example as a default, a PGO and a PGO plus BOLT build
-(`tests/parity/pgo.sh`); its table is in [performance.md](performance.md).
+Past PGO and BOLT measurements are in [performance.md](performance.md).
 
 ## AVX-512 against AVX2
 

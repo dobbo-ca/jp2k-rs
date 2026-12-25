@@ -1,25 +1,25 @@
 #!/bin/sh
 # Decode time of the fixtures, Go and Rust on the same inputs, as markdown tables:
-# tests/parity/bench.sh [N]. Needs `oracle` (Go) and `bench` (Rust) on PATH (or $ORACLE and $BENCH:
-# other commands for the three default-build tables); run from the repo root.
+# tests/parity/bench.sh [N]. Needs `oracle` (Go) and `bench` (Rust) on PATH (or $ORACLE:
+# another command for the three default-build tables); run from the repo root.
 #   default threads: Go at its default GOMAXPROCS, Rust at its default max_threads;
 #   single thread:   Go with GOMAXPROCS=1 (`oracle -threads 1`), Rust with max_threads=1.
 #   no pool:         Go at its default GOMAXPROCS, Rust with Options::default() (no caller pool: the
 #                    crate's lazy shared pool).
 # All three tables carry the 1.10 gate: the script fails if a class is above it.
 # When `oracle-v4` (Go built with GOAMD64=v4) and `bench-v4` (Rust built with -C target-cpu=x86-64-v4
-# and the false-deps features, docs/performance.md) are on PATH and $ORACLE and $BENCH are not set,
+# and the false-deps features, docs/performance.md) are on PATH and $ORACLE is not set,
 # two more tables follow, "v4 build, default threads" and "v4 build, single thread": the same
 # comparison of the v4 builds. They are not gated (the 1.10 gate is for the default build).
 # The default-threads gate is measured with a caller-held ThreadPool reused across calls (the
 # server setup, like Go's warm goroutine runtime).
-# On a CPU with AVX-512 (and $ORACLE and $BENCH not set), a last section times Rust alone with
+# On a CPU with AVX-512 (and $ORACLE not set), a last section times Rust alone with
 # JP2K_SIMD=avx2 against its default (AVX-512) tier, per class, one thread and default threads, and
 # prints the `kernels` example's table when it is on PATH. Not gated.
 set -eu
 export LC_ALL=C
 n=${1:-5}
-oracle=${ORACLE:-oracle} bench=${BENCH:-bench}
+oracle=${ORACLE:-oracle} bench=bench
 # The runner, in the job summary: the ratios move with the CPU model (docs/benchmarks.md).
 echo "Runner: $(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1), $(nproc) CPUs," \
   "$(grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(avx2|fma|bmi2|avx512(f|bw|vl))$' | tr '\n' ' ')"
@@ -111,7 +111,7 @@ echo
 tier "Single thread: Go GOMAXPROCS=1, Rust max_threads=1 (ms per megapixel, lower is better)" 1 1 || rc=1
 echo
 tier "No pool, gated at 1.10: Go at its default GOMAXPROCS, Rust with Options::default() (no caller pool, default max_threads: the shared pool; ms per megapixel, lower is better)" 0 nopool || rc=1
-if [ -z "${ORACLE:-}${BENCH:-}" ] && grep -qw avx512f /proc/cpuinfo 2>/dev/null && command -v oracle-v4 >/dev/null 2>&1 && command -v bench-v4 >/dev/null 2>&1; then
+if [ -z "${ORACLE:-}" ] && grep -qw avx512f /proc/cpuinfo 2>/dev/null && command -v oracle-v4 >/dev/null 2>&1 && command -v bench-v4 >/dev/null 2>&1; then
   oracle=oracle-v4 bench=bench-v4
   echo
   tier "v4 build, default threads, not gated: Go GOAMD64=v4 at its default GOMAXPROCS, Rust x86-64-v4 at its default max_threads on a reused ThreadPool (ms per megapixel, lower is better)" 0 0 0 || rc=1
@@ -120,7 +120,7 @@ if [ -z "${ORACLE:-}${BENCH:-}" ] && grep -qw avx512f /proc/cpuinfo 2>/dev/null 
 fi
 # AVX-512 against AVX2: the default bench, best of three runs per file, with JP2K_SIMD=avx2 (the
 # AVX2 tier) and without (AVX-512 on this CPU).
-if [ -z "${ORACLE:-}${BENCH:-}" ] && grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
+if [ -z "${ORACLE:-}" ] && grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
   echo
   echo "### AVX-512 against AVX2 (Rust only, not gated)"
   for t in 1 0; do

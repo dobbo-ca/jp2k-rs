@@ -3,7 +3,6 @@
 //	oracle -gen <fixtures> <inputs> [<seeds>]   write the test inputs (and each file of <seeds>)
 //	oracle <inputs> <outputs>         decode every input
 //	oracle [-threads P] -bench N <fixtures>   time the decode of every fixture (P = GOMAXPROCS, 0 default)
-//	oracle -ppm <tiles> <outputs>     decode every .j2k as a PGM or PPM (ppm.go)
 //
 // Decode mode writes, per input and operation, <name>.<op>.out (a description of the result: the
 // pixel format, the bounds and the FNV-1a 64 hash of the samples) or <name>.<op>.err (the error class:
@@ -44,7 +43,6 @@ func main() {
 	gen := flag.Bool("gen", false, "write the inputs: -gen <fixtures> <inputs>")
 	bench := flag.Int("bench", 0, "decode every fixture N times: -bench N <fixtures>")
 	threads := flag.Int("threads", 0, "with -bench, GOMAXPROCS (0: the default, as a Go caller has it)")
-	ppm := flag.Bool("ppm", false, "decode every .j2k as a PGM or PPM: -ppm <tiles> <outputs>")
 	flag.Parse()
 	a := flag.Args()
 	// Decode and -gen modes run one worker: Go then reports the error of the first failing tile,
@@ -66,14 +64,12 @@ func main() {
 			seeds = a[2]
 		}
 		err = genInputs(a[0], a[1], seeds)
-	case *ppm && !*gen && *bench == 0 && len(a) == 2:
-		err = ppmDir(a[0], a[1])
 	case *bench > 0 && len(a) == 1:
 		err = benchDir(a[0], *bench)
-	case !*gen && !*ppm && *bench == 0 && len(a) == 2:
+	case !*gen && *bench == 0 && len(a) == 2:
 		err = runDir(a[0], a[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: oracle -gen <fixtures> <inputs> [<seeds>] | oracle <inputs> <outputs> | oracle [-threads P] -bench N <fixtures> | oracle -ppm <tiles> <outputs>")
+		fmt.Fprintln(os.Stderr, "usage: oracle -gen <fixtures> <inputs> [<seeds>] | oracle <inputs> <outputs> | oracle [-threads P] -bench N <fixtures>")
 		os.Exit(2)
 	}
 	if err != nil {
