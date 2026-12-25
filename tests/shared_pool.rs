@@ -1,5 +1,6 @@
 //! `max_threads` 1 never touches the crate's shared pool, not even to build it. Alone in its test
 //! binary, with every test here on `max_threads` 1, so no other call can have built the pool first.
+//! Without the `rayon` feature the same holds for any `max_threads`.
 mod common;
 
 use common::*;
@@ -8,7 +9,7 @@ use jp2k::{Image, Limits, Options, Rect};
 fn one() -> Options {
     Options {
         limits: Limits {
-            max_threads: 1,
+            max_threads: if cfg!(feature = "rayon") { 1 } else { 8 },
             ..Limits::default()
         },
         ..Options::default()

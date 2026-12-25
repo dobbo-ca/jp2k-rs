@@ -12,6 +12,46 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+/// Stands in for rayon when the `rayon` feature is off: no pool can exist, so a call never has one
+/// and every pass runs on the calling thread.
+#[cfg(not(feature = "rayon"))]
+mod rayon {
+    #[derive(Debug)]
+    pub enum ThreadPool {}
+    pub enum Scope {}
+    pub struct ThreadPoolBuilder;
+
+    impl ThreadPool {
+        pub fn current_num_threads(&self) -> usize {
+            match *self {}
+        }
+        pub fn in_place_scope(&self, _: impl FnOnce(&Scope)) {
+            match *self {}
+        }
+    }
+
+    impl Scope {
+        pub fn spawn(&self, _: impl FnOnce(&Scope)) {
+            match *self {}
+        }
+    }
+
+    impl ThreadPoolBuilder {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn num_threads(self, _: usize) -> Self {
+            self
+        }
+        pub fn thread_name(self, _: impl FnMut(usize) -> String) -> Self {
+            self
+        }
+        pub fn build(self) -> Result<ThreadPool, ()> {
+            Err(())
+        }
+    }
+}
+
 /// Worker threads that decodes share. Create one, keep it, and pass it in `Options::pool`: each
 /// call then runs its parallel passes on these threads instead of starting new ones, so small
 /// images use threads too. A call without one uses the crate's lazy shared pool (see
@@ -27,7 +67,8 @@ impl ThreadPool {
     /// on it is bounded by its own `Limits`.
     ///
     /// # Errors
-    /// `Error::OutOfMemory` if the operating system will not start the threads.
+    /// `Error::OutOfMemory` if the operating system will not start the threads, and always when the
+    /// crate is built without the `rayon` feature.
     pub fn new(threads: usize) -> Result<ThreadPool> {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads.max(1))
@@ -74,7 +115,7 @@ pub(crate) fn pool_for(opts: &Options, input_len: usize) -> (Option<ThreadPool>,
         return (Some(p.clone()), false);
     }
     let max = opts.limits.max_threads;
-    if max <= 1 {
+    if max <= 1 || !cfg!(feature = "rayon") {
         return (None, false);
     }
     if !opts.per_call_pool
@@ -285,7 +326,7 @@ where
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rayon"))]
 mod tests {
     use super::*;
     use crate::limits::{Budget, Limits};

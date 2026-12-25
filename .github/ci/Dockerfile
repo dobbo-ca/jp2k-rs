@@ -40,6 +40,13 @@ RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     && cargo test --locked --lib -- --nocapture tier_is_detected avx512_where_expected
 RUN --mount=type=cache,id=jp2k-target,target=/src/target \
     find src examples tests -name "*.rs" -exec touch {} + && JP2K_EXPECT_AVX512=$(grep -qw avx512f /proc/cpuinfo && echo 1 || echo 0) JP2K_SIMD=scalar cargo test --locked --no-fail-fast
+# Without the default `rayon` feature: no dependency is in the tree, and every call runs on the
+# calling thread (tests/shared_pool.rs, at max_threads 8) with the same bytes.
+RUN --mount=type=cache,id=jp2k-target,target=/src/target \
+    find src examples tests -name "*.rs" -exec touch {} + \
+    && cargo tree --locked -e normal --no-default-features > /tmp/tree && cat /tmp/tree && ! grep -E 'rayon|crossbeam|either' /tmp/tree \
+    && cargo clippy --locked --all-targets --no-default-features -- -D warnings \
+    && cargo test --locked --no-default-features --lib --test shared_pool --test conformance --test heap --test reuse_alloc
 # The x86-64-v4 build (docs/performance.md, the bench's v4 column) must give the same bytes as the
 # default one: the tests that pin or compare the output (the 9/7 rounding hashes, the conformance
 # files against opj_decompress, the fixtures against their sources), released, with their own cache

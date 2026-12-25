@@ -11,7 +11,11 @@ exclude = ["tests/parity", "tests/fuzz"]
 
 [dependencies]
 # Worker pool: the caller's, the crate's lazy shared one, or a call's own. See docs/threading.md (Dependencies).
-rayon = "1.11"
+rayon = { version = "1.11", optional = true }
+
+[features]
+# Without it every call runs on the calling thread and `ThreadPool::new` fails.
+default = ["rayon"]
 
 # The decoder tests run real images: keep them fast (overflow checks stay on).
 [profile.dev]
