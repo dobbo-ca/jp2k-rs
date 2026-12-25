@@ -1,8 +1,7 @@
+# PR CI runs from a /ci comment (pr.yml); workflow_dispatch runs it by hand. A push to main only
+# warms the cache (ci-cache.yml).
 name: ci
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
   # /ci (pr.yml).
   workflow_call:
@@ -18,9 +17,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   # The checks run inside .github/ci/Dockerfile under BuildKit; the layers are saved to the Actions
-  # cache (one scope per job).
-  # A PR needs only `test` and `avx512-sde` (no Docker); arm64, parity and parity-arm64 run on main and
-  # on workflow_dispatch, not in /ci. arm64 jobs run natively on ubuntu-24.04-arm.
+  # cache (one scope per job). arm64 jobs run natively on ubuntu-24.04-arm. avx512-sde does not use
+  # Docker.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -34,10 +32,8 @@ jobs:
           file: .github/ci/Dockerfile
           target: ci
           cache-from: type=gha,scope=jp2k-rs-test
-          # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
-          # could read it, and the export takes about two minutes. /ci runs (inputs.ref) get a
-          # read-only cache.
-          cache-to: ${{ github.event_name != 'pull_request' && !inputs.ref && 'type=gha,mode=max,scope=jp2k-rs-test' || '' }}
+          # Only dispatch runs export: /ci runs (inputs.ref) get a read-only cache.
+          cache-to: ${{ !inputs.ref && 'type=gha,mode=max,scope=jp2k-rs-test' || '' }}
           push: false
           outputs: type=cacheonly
 
@@ -84,7 +80,6 @@ jobs:
           grep -q 'JP2K_SIMD=avx512, but' "$log"
 
   arm64:
-    if: github.event_name != 'pull_request' && !inputs.ref
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -97,12 +92,11 @@ jobs:
           file: .github/ci/Dockerfile
           target: arm64
           cache-from: type=gha,scope=jp2k-rs-arm64
-          cache-to: type=gha,mode=max,scope=jp2k-rs-arm64
+          cache-to: ${{ !inputs.ref && 'type=gha,mode=max,scope=jp2k-rs-arm64' || '' }}
           push: false
           outputs: type=cacheonly
 
   parity:
-    if: github.event_name != 'pull_request' && !inputs.ref
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -114,15 +108,16 @@ jobs:
           context: .
           file: .github/ci/Dockerfile
           target: parity
-          cache-from: type=gha,scope=jp2k-rs-parity
-          cache-to: type=gha,mode=max,scope=jp2k-rs-parity
+          cache-from: |
+            type=gha,scope=jp2k-rs-parity
+            type=gha,scope=jp2k-rs-test
+          cache-to: ${{ !inputs.ref && 'type=gha,mode=max,scope=jp2k-rs-parity' || '' }}
           push: false
           outputs: type=cacheonly
 
   # The oracle example run natively on an arm64 runner on a subset of the parity inputs and
   # diffed with Go.
   parity-arm64:
-    if: github.event_name != 'pull_request' && !inputs.ref
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -134,7 +129,9 @@ jobs:
           context: .
           file: .github/ci/Dockerfile
           target: parity-arm64
-          cache-from: type=gha,scope=jp2k-rs-parity-arm64
-          cache-to: type=gha,mode=max,scope=jp2k-rs-parity-arm64
+          cache-from: |
+            type=gha,scope=jp2k-rs-parity-arm64
+            type=gha,scope=jp2k-rs-arm64
+          cache-to: ${{ !inputs.ref && 'type=gha,mode=max,scope=jp2k-rs-parity-arm64' || '' }}
           push: false
           outputs: type=cacheonly

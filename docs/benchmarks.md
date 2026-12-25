@@ -1,6 +1,6 @@
 # Benchmark
 
-`.github/workflows/bench.yml` (dispatch and push to `main`; not a required check) runs
+`.github/workflows/bench.yml` (dispatch only; not a required check) runs
 jp2k-go's decoder and `examples/bench.rs` on the fixtures in one container and prints three tables
 in the job summary (`tests/parity/bench.sh`), each with the ratio per input class:
 1. Default threads, gated at 1.10: Go at its default `GOMAXPROCS` against Rust at its default
