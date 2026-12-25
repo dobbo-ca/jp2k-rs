@@ -112,15 +112,11 @@ scratch of their own that they drop, so they allocate and free as before.
 ## PGO and BOLT
 
 Profile-guided optimisation and BOLT apply to the final binary, so the consumer does them (the
-worker that links this crate); the library does not change. `pgo.yml` (dispatch only) measures how
-much they gain on the bench example: it builds the example with `cargo-pgo`, trains it on the
-fixtures in `tests/data`, then times the default, the PGO and the PGO plus BOLT binaries with
-`tests/parity/bench.sh` and prints the table in the job summary. BOLT is optional there: if the
-package is not available the job reports PGO only.
+worker that links this crate); the library does not change.
 
-An earlier `pgo.yml` run (with the BOLT fix), Rust
-ms/Mpixel, the change against the default build, best of three runs per file and build (the full
-tables are in the job summary):
+A past measurement on the bench example (built with `cargo-pgo`, trained on the fixtures in
+`tests/data`, with the BOLT fix), Rust ms/Mpixel, the change against the default build, best of
+three runs per file and build:
 
 | table | input op | default | PGO | PGO + BOLT |
 |---|---|---|---|---|
