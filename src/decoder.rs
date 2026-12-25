@@ -1246,17 +1246,16 @@ impl OutFmt {
     }
 
     fn fill_alpha(&self, pix: &mut [u8], off: usize, n: usize) {
+        // Every caller has stored channel 0 of these pixels, so reading them faults no new page.
+        // As a 32-bit OR the loop vectorizes, which byte stores 4 apart do not.
         if self.bpp == 4 {
-            let p = &mut pix[off..off + 4 * n];
-            for i in (3..p.len()).step_by(4) {
-                p[i] = 0xff;
+            for px in pix[off..off + 4 * n].as_chunks_mut::<4>().0 {
+                *px = (u32::from_le_bytes(*px) | 0xff00_0000).to_le_bytes();
             }
             return;
         }
-        let p = &mut pix[off..off + 8 * n];
-        for i in (7..p.len()).step_by(8) {
-            p[i - 1] = 0xff;
-            p[i] = 0xff;
+        for px in pix[off..off + 8 * n].as_chunks_mut::<8>().0 {
+            *px = (u64::from_le_bytes(*px) | 0xffff << 48).to_le_bytes();
         }
     }
 
