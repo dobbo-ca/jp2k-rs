@@ -2,7 +2,7 @@
 name = "jp2k"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 license = "Apache-2.0"
 description = "JPEG 2000 decoder (J2K codestreams and JP2 files). Rust port of dobbo-ca/jp2k-go."
 publish = false
