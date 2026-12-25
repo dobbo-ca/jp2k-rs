@@ -153,13 +153,6 @@ type Options struct {
 	// and Go otherwise. Reversible (5/3) decodes are the
 	// same either way.
 	SeparateRounding bool
-	// JJ2000 reproduces the 9/7 decode of JJ2000 (jai-imageio), which
-	// Bio-Formats uses: the subband gain stays in the dequantization
-	// step, the bands are divided by 1/K and K in JJ2000's lifting
-	// order with no FMA, and samples round half away from zero before
-	// the level shift. It implies SeparateRounding and runs Go kernels
-	// only. An ICT still uses SeparateRounding's.
-	JJ2000 bool
 	// Workers caps the goroutines one decode uses; 0 or less means GOMAXPROCS.
 	// Output does not depend on it. With Workers 1 a decode runs on
 	// the calling goroutine, which suits callers that already run
@@ -170,8 +163,6 @@ type Options struct {
 // rounding is o's dsp.Rounding.
 func (o Options) rounding() dsp.Rounding {
 	switch {
-	case o.JJ2000:
-		return dsp.JJ2000
 	case o.SeparateRounding:
 		return dsp.Separate
 	}

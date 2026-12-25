@@ -11,11 +11,6 @@ var (
 	lift     = pickKernel(liftSIMD, liftGo)
 	scale    = pickKernel(scaleSIMD, scaleGo)
 	PackF16  = pickKernel(packF16SIMD, packF16Go)
-	PackJJ16 = pickKernel(packJJ16SIMD, packJJ16Go)
-	jjLpf    = pickKernel(jjLpfSIMD, jjLpfGo)
-	jjHpf    = pickKernel(jjHpfSIMD, jjHpfGo)
-	jjSub    = pickKernel(jjSubSIMD, jjSubGo)
-	jjDiv    = pickKernel(jjDivSIMD, jjDivGo)
 	zip      = pickKernel(zipSIMD, zipGo)
 	liftN    = pickKernel(liftNSIMD, liftNGo)
 	scaleN   = pickKernel(scaleNSIMD, scaleNGo)
@@ -162,24 +157,6 @@ func packF16SIMD(dst []byte, bpp int, src []float32, precision int32) {
 //go:noescape
 func packF16SSE2(dst *byte, bpp int, src *float32, n int, lo, hi float32, shift int32, sl, sr uint32)
 
-// packJJ16SIMD: AVX2 body, Go tail.
-func packJJ16SIMD(dst []byte, src []float32, precision int32) {
-	m := len(src) &^ 15
-	if !useAVX2 || precision < 1 || precision > 16 || m == 0 {
-		// PACKUSDW saturates; uint16() truncates.
-		packJJ16Go(dst, src, precision)
-		return
-	}
-	_ = dst[2*m-1]
-	packJJ16AVX2(&dst[0], &src[0], m, int32(1)<<(precision-1), int32(1)<<precision-1)
-	packJJ16Go(dst[2*m:], src[m:], precision)
-}
-
-// packJJ16AVX2: NaN masked, overflow to 0.
-//
-//go:noescape
-func packJJ16AVX2(dst *byte, src *float32, n int, shift, hi int32)
-
 // zipSIMD is SSE2 only: in-lane AVX2 unpack would need a cross-lane
 // permute, and this store-bound kernel gains nothing from it.
 func zipSIMD(dst, a, b []float32) {
@@ -195,62 +172,6 @@ func zipSIMD(dst, a, b []float32) {
 
 //go:noescape
 func zipSSE2(dst, a, b *float32, n int)
-
-// JJ2000 lifts: AVX2 body, Go tail.
-func jjLpfSIMD(dst, l, h0, h1 []float32) {
-	m := len(dst) &^ 7
-	if !useAVX2 || m == 0 {
-		jjLpfGo(dst, l, h0, h1)
-		return
-	}
-	_, _, _ = l[m-1], h0[m-1], h1[m-1]
-	jjLpfAVX2(&dst[0], &l[0], &h0[0], &h1[0], m, jjKL, jjKH, dwt97Delta)
-	jjLpfGo(dst[m:], l[m:], h0[m:], h1[m:])
-}
-
-func jjHpfSIMD(dst, h, u, v []float32) {
-	m := len(dst) &^ 7
-	if !useAVX2 || m == 0 {
-		jjHpfGo(dst, h, u, v)
-		return
-	}
-	_, _, _ = h[m-1], u[m-1], v[m-1]
-	jjHpfAVX2(&dst[0], &h[0], &u[0], &v[0], m, jjKH, dwt97Gamma)
-	jjHpfGo(dst[m:], h[m:], u[m:], v[m:])
-}
-
-func jjSubSIMD(dst, s, u, v []float32, c float32) {
-	m := len(dst) &^ 7
-	if !useAVX2 || m == 0 {
-		jjSubGo(dst, s, u, v, c)
-		return
-	}
-	_, _, _ = s[m-1], u[m-1], v[m-1]
-	jjSubAVX2(&dst[0], &s[0], &u[0], &v[0], m, c)
-	jjSubGo(dst[m:], s[m:], u[m:], v[m:], c)
-}
-
-func jjDivSIMD(x []float32, k float32) {
-	m := len(x) &^ 7
-	if !useAVX2 || m == 0 {
-		jjDivGo(x, k)
-		return
-	}
-	jjDivAVX2(&x[0], m, k)
-	jjDivGo(x[m:], k)
-}
-
-//go:noescape
-func jjLpfAVX2(dst, l, h0, h1 *float32, n int, kl, kh, d float32)
-
-//go:noescape
-func jjHpfAVX2(dst, h, u, v *float32, n int, kh, c float32)
-
-//go:noescape
-func jjSubAVX2(dst, s, u, v *float32, n int, c float32)
-
-//go:noescape
-func jjDivAVX2(x *float32, n int, k float32)
 
 // liftSepSIMD is liftSIMD with a separate multiply and add, as
 // Separate rounding needs; AVX2 only, else Go.

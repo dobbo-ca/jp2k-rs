@@ -260,18 +260,13 @@ fn region_matches_crop() {
 }
 
 /// A region decode runs the windowed inverse DWT in every rounding. For the reversible 5/3
-/// fixtures it equals the crop of the whole decode in all of them; the 9/7 JJ2000 region is
-/// Go's windowed arithmetic and may differ from that crop by 1 at a pixel (Go's does too).
+/// fixtures it equals the crop of the whole decode in all of them.
 #[test]
 fn region_windowed_all_roundings() {
     let modes = [
         jp2k::Options::default(),
         jp2k::Options {
             separate_rounding: true,
-            ..Default::default()
-        },
-        jp2k::Options {
-            jj2000: true,
             ..Default::default()
         },
     ];

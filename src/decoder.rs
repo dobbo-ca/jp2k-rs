@@ -687,11 +687,7 @@ fn decode_component(
         let (delta, mb) = match steps[si] {
             Some(s) => s,
             None => {
-                let (mut delta, mb) = dsp::step_size(q, g.res, cb.subband, precision, rev)?;
-                if round == Rounding::JJ2000 {
-                    // JJ2000 keeps T.800 E-3's gain: 2 for HL, LH, 4 for HH.
-                    delta *= (1i64 << cb.subband.div_ceil(2)) as f64;
-                }
+                let (delta, mb) = dsp::step_size(q, g.res, cb.subband, precision, rev)?;
                 steps[si] = Some((delta, mb));
                 (delta, mb)
             }
@@ -1179,8 +1175,8 @@ impl OutFmt {
         }
     }
 
-    /// `put_row` for a 16-bit wide format and 16-bit float samples `v` (`Fused`/`Separate`
-    /// rounding): the same bytes as `samples_f` then `put_row`, without the integer row.
+    /// `put_row` for a 16-bit wide format and 16-bit float samples `v`: the same bytes as
+    /// `samples_f` then `put_row`, without the integer row.
     fn put_row_f16(&self, pix: &mut [u8], off: usize, ch: usize, v: &[f32]) {
         self.put_chan_f16(pix, off, ch, v);
         if ch != 0 {
@@ -1196,7 +1192,7 @@ impl OutFmt {
     }
 
     /// `put_row` for an 8-bit 4-byte pixel format (`ch` below 4) and float samples `v` of
-    /// precision `prec` (`Fused`/`Separate` rounding): the same bytes as `samples_f` then
+    /// precision `prec`: the same bytes as `samples_f` then
     /// `put_row`, without the integer row.
     fn put_row_u8x4(&self, pix: &mut [u8], ch: usize, v: &[f32], prec: i32) {
         // The kernel reads the pixels it merges into, and the image may be pages not yet touched
@@ -2235,7 +2231,6 @@ fn decode_image_once(
                     c,
                     p,
                     siz,
-                    round,
                     &out,
                     bands.as_ref(),
                     comp_w,
@@ -2259,7 +2254,6 @@ fn decode_image_once(
                 c,
                 &p,
                 siz,
-                round,
                 &out,
                 bands.as_ref(),
                 comp_w,
@@ -2551,7 +2545,6 @@ fn emit(
     c: usize,
     p: &PlaneBuf,
     siz: &Siz,
-    round: Rounding,
     out: &Mutex<OutState<'_>>,
     img: Option<&Bands>,
     comp_w: &[usize],
@@ -2585,14 +2578,12 @@ fn emit(
         let a = p.off + y * p.stride;
         if p.rev {
             dsp::samples_r(row, &p.i[a..a + tw], prec, signed);
-        } else if round == Rounding::JJ2000 {
-            dsp::samples_jj(row, &p.f[a..a + tw], prec);
         } else {
             dsp::samples_f(row, &p.f[a..a + tw], prec);
         }
     };
     // 9/7 samples that need no integer row: they go from float to the output in one pass.
-    let flt = !p.rev && round != Rounding::JJ2000;
+    let flt = !p.rev;
     let acct = budget.shared();
     let mark = budget.held();
     let want = nw.min(tw * th / SAMPLES_PER_THREAD).max(1);

@@ -45,9 +45,8 @@ and sYCC colour, HT block coding, `MCT=2` and more than 4 components (except thr
   exception: it is shared by the lanes, so on a crafted multi-tile input that exhausts it, the
   tile named in the error can depend on the thread count. Output never does.
 - A region decode uses Go's windowed inverse DWT (one buffer per level, each window grown by the
-  filter reach, `partial_dwt`), in every rounding, so a region's bytes match Go's region. With
-  JJ2000 rounding that can differ by 1 at an interior pixel from a crop of the whole decode,
-  in Go and here. Tier-2 keeps only the code-blocks the window needs, so the errors match too.
+  filter reach, `partial_dwt`), in every rounding, so a region's bytes match Go's region.
+  Tier-2 keeps only the code-blocks the window needs, so the errors match too.
 - Errors are one enum. Go reports malformed input as `fmt.Errorf` text; the variants group those
   messages (`Invalid`, `Unsupported`, `LimitExceeded`, ...) and keep the text. A panic caught at
   an entry point is `Error::Internal` (Go: `ErrInternal`).

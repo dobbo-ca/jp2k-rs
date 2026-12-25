@@ -129,8 +129,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `decode_reader` and `decode_config_reader` take a `std::io::Read`. `Raster` has the byte layout
 of Go's `image` package (`Gray`, `Gray16`, `RGBA`, `RGBA64`, `NRGBA`, `NRGBA64`; 16-bit channels
-big-endian); `Plane` holds `u16` samples. `Options { separate_rounding, jj2000, limits, pool }` has four
+big-endian); `Plane` holds `u16` samples. `Options { separate_rounding, limits, pool }` has three
 documented fields and a hidden `per_call_pool` field for tests (a struct literal needs
-`..Options::default()`): the two rounding flags are Go's `SeparateRounding` and `JJ2000`, bit-exact with Go
-(`tests/rounding.rs` pins the SHA-256 of every fixture in each mode); `limits` and `pool` replace
+`..Options::default()`): `separate_rounding` is Go's `SeparateRounding`, bit-exact with Go
+(`tests/rounding.rs` pins the SHA-256 of the 9/7 fixtures with and without it); `limits` and `pool` replace
 Go's `Workers` and memory budget (see above).

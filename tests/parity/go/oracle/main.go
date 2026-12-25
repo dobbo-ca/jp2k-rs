@@ -311,9 +311,7 @@ func runInput(dir, name string, data []byte) error {
 	planes("cA", all, jp2k.Options{})
 	if !hostile {
 		planes("cS", all, jp2k.Options{SeparateRounding: true})
-		planes("cJ", all, jp2k.Options{JJ2000: true})
 		planes("cS0", []int{0}, jp2k.Options{SeparateRounding: true})
-		planes("cJ0", []int{0}, jp2k.Options{JJ2000: true})
 	}
 	regionPlanes := func(op string, r region, comps []int, o jp2k.Options) {
 		ps, err := jp2k.DecodeRegionComponentsOptions(ctx, rd(), r.rect, r.reduce, comps, o)
@@ -326,14 +324,12 @@ func runInput(dir, name string, data []byte) error {
 	if !hostile {
 		regionPlanes("rc0", rs[2], []int{0}, jp2k.Options{})
 		regionPlanes("rcA", rs[3], all, jp2k.Options{SeparateRounding: true})
-		regionPlanes("rcJ", rs[3], all, jp2k.Options{JJ2000: true})
 	}
 
-	// An Image opened once and used for several regions, plain and with each rounding mode.
+	// An Image opened once and used for several regions, plain and with separate rounding.
 	openOps(ctx, data, rs, "open", jp2k.Options{}, w)
 	if !hostile {
 		openOps(ctx, data, rs, "openS", jp2k.Options{SeparateRounding: true}, w)
-		openOps(ctx, data, rs, "openJ", jp2k.Options{JJ2000: true}, w)
 	}
 	return werr
 }

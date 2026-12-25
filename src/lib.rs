@@ -158,11 +158,6 @@ pub struct Options {
     /// opj_decompress where its compiler contracts them (arm64). Both give the same bytes on
     /// every architecture. Reversible (5/3) decodes are the same either way.
     pub separate_rounding: bool,
-    /// Reproduces the 9/7 decode of JJ2000 (jai-imageio), which Bio-Formats uses: the subband
-    /// gain stays in the dequantization step, the bands are divided by 1/K and K in JJ2000's
-    /// lifting order with no FMA, and samples round half away from zero before the level shift.
-    /// It implies `separate_rounding`. An ICT still uses `separate_rounding`'s.
-    pub jj2000: bool,
     /// Caps on one call.
     pub limits: Limits,
     /// Worker threads to share between calls (see [`ThreadPool`]). With one, a call runs its
@@ -183,9 +178,7 @@ pub struct Options {
 
 impl Options {
     pub(crate) fn rounding(&self) -> dsp::Rounding {
-        if self.jj2000 {
-            dsp::Rounding::JJ2000
-        } else if self.separate_rounding {
+        if self.separate_rounding {
             dsp::Rounding::Separate
         } else {
             dsp::Rounding::Fused

@@ -4,7 +4,6 @@
 //! the rest is scalar.
 
 mod dwt;
-mod jj2000;
 pub(crate) mod simd;
 #[doc(hidden)]
 pub use simd::fuzz;
@@ -25,9 +24,6 @@ pub enum Rounding {
     /// Rounds the product and then the sum, as OpenJPEG built for x86-64 without contraction
     /// does (Ubuntu's libopenjp2, and so libvips).
     Separate,
-    /// `Separate` plus JJ2000's own 9/7, dequantization gain and sample rounding. Its lifts use
-    /// the JJ2000 kernels and its ICT the `Separate` one.
-    JJ2000,
 }
 
 impl Rounding {
@@ -152,34 +148,6 @@ pub fn sample_f(v: f32, precision: i32) -> i32 {
     iv += shift;
     iv = iv.clamp(0, hi);
     iv as i32
-}
-
-/// `samples_f` with JJ2000's rounding: ImgDataConverter adds 0.5 away from zero in f32 and
-/// truncates as Java's int cast does, then J2KReadState adds the level shift (wrapping) and
-/// clamps.
-pub fn samples_jj(dst: &mut [i32], src: &[f32], precision: i32) {
-    for (d, &v) in dst.iter_mut().zip(src) {
-        *d = sample_jj(v, precision);
-    }
-}
-
-pub fn sample_jj(mut v: f32, precision: i32) -> i32 {
-    if v > 0.0 {
-        v += 0.5;
-    } else {
-        v -= 0.5;
-    }
-    let mut i: i32 = if v.is_nan() {
-        0
-    } else if v >= 2147483648.0 {
-        i32::MAX
-    } else if v <= -2147483648.0 {
-        i32::MIN
-    } else {
-        v as i32
-    };
-    i = i.wrapping_add(1i32 << (precision - 1));
-    i.clamp(0, ((1i64 << precision) - 1) as i32)
 }
 
 /// Maps a precision-bit sample to the full 16-bit range by bit replication
@@ -441,31 +409,6 @@ mod tests {
         assert_eq!(sample_f(-0.5, 8), 128);
     }
 
-    #[test]
-    fn samples_jj_rounding() {
-        for (v, prec, want) in [
-            (f32::from_bits(0x3effffff), 16, 32769), // 0.5-2^-25: +0.5f rounds to 1
-            (-f32::from_bits(0x3effffff), 16, 32767),
-            (0.5 - 1.0 / (1 << 24) as f32, 16, 32768),
-            (0.5, 16, 32769),
-            (-0.5, 16, 32767),
-            (2.5, 16, 32771),
-            (-2.5, 16, 32765),
-            (-0.0, 16, 32768),
-            (f32::NAN, 16, 32768),
-            (32767.5, 16, 65535),
-            (3e9, 16, 0), // Java's int add wraps
-            (-3e9, 16, 0),
-            (-1.3, 12, 2047),
-            (2047.6, 12, 4095),
-            (-2048.5, 12, 0),
-        ] {
-            let mut got = [0i32];
-            samples_jj(&mut got, &[v], prec);
-            assert_eq!(got[0], want, "samples_jj({v}, {prec})");
-        }
-    }
-
     /// Separate rounds the product and then the sum; Fused rounds once. They differ somewhere.
     #[test]
     fn separate_vs_fused_mul_add() {
@@ -479,7 +422,6 @@ mod tests {
         for i in 0..a.len() {
             let p = a[i] * b[i];
             assert_eq!(Rounding::Separate.mul_add(a[i], b[i], c[i]), p + c[i]);
-            assert_eq!(Rounding::JJ2000.mul_add(a[i], b[i], c[i]), p + c[i]);
             if Rounding::Fused.mul_add(a[i], b[i], c[i]) != p + c[i] {
                 differ += 1;
             }

@@ -13,8 +13,8 @@ fn limited<T>(r: &jp2k::Result<T>) -> bool {
     matches!(r, Err(Error::LimitExceeded(_) | Error::OutOfMemory))
 }
 
-// data = [stream][x0, y0, x1, y1: i16 LE][reduce: u8][mode: u8, bit 0 separate_rounding, bit 1
-// jj2000]. The region entry points, and an Image
+// data = [stream][x0, y0, x1, y1: i16 LE][reduce: u8][mode: u8, bit 0 separate_rounding].
+// The region entry points, and an Image
 // opened once and used twice: where Open works, its regions equal the one-shot ones (Go's
 // FuzzOpen), also on the second call, which runs on what the first built.
 fuzz_target!(|data: &[u8]| {
@@ -38,7 +38,6 @@ fuzz_target!(|data: &[u8]| {
             ..Limits::default()
         },
         separate_rounding: p[9] & 1 != 0,
-        jj2000: p[9] & 2 != 0,
         pool: None,
         per_call_pool: false,
     };

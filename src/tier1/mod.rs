@@ -247,7 +247,7 @@ impl State {
 
     /// The selective-bypass (0x01) counterpart of `significance_propagation_pass`: the ZC
     /// decision is a plain bit and, on a hit, the sign is a second plain bit with no
-    /// sign-prediction XOR (T.800 D.4 / JJ2000 rawSigProgPass).
+    /// sign-prediction XOR (T.800 D.4).
     fn significance_propagation_pass_raw(
         &mut self,
         raw: &mut RawDecoder,
