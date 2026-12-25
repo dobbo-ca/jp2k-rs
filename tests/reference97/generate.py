@@ -16,15 +16,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FORMATS = [(1, 8), (1, 12), (1, 16), (3, 8), (3, 12), (3, 16)]
+COLUMNS = ("name", "width", "height", "components", "precision", "signedness", "samples", "j2k_sha256", "raw_sha256", "opj_compress")
 
 
 def cases():
-    """(name, pattern, width, height, components, precision, opj_compress arguments)"""
+    """(name, pattern, width, height, components, precision, u or s, opj_compress arguments)"""
     for comps, prec in FORMATS:
         f = f"{'grey' if comps == 1 else 'rgb'}{prec}"
 
-        def case(tag, pattern, w, h, args=""):
-            return f"{f}_{tag}", pattern, w, h, comps, prec, args.split()
+        def case(tag, pattern, w, h, args="", sign="u"):
+            return f"{f}_{tag}", pattern, w, h, comps, prec, sign, args.split()
 
         # opj_compress refuses more resolutions than the tile size allows: give small images a large tile.
         for w, h in [(1, 1), (1, 17), (17, 1), (2, 2), (3, 5), (5, 3), (64, 64)]:
@@ -44,10 +45,11 @@ def cases():
         yield case("noise", "noise", 40, 40)
         yield case("extremes", "extremes", 40, 40, "-r 8")
         yield case("flat", "flat", 33, 21, "-n 4")
+        yield case("signed", "mixed", 61, 47, sign="s")
         if comps == 3:
             yield case("nomct", "mixed", 61, 47, "-mct 0")
-    yield "grey16_large", "mixed", 255, 193, 1, 16, "-r 8".split()
-    yield "rgb8_large", "mixed", 255, 193, 3, 8, "-r 10".split()
+    yield "grey16_large", "mixed", 255, 193, 1, 16, "u", "-r 8".split()
+    yield "rgb8_large", "mixed", 255, 193, 3, 8, "u", "-r 10".split()
 
 
 def image(pattern, w, h, comps, prec):
@@ -78,20 +80,18 @@ def image(pattern, w, h, comps, prec):
     return out
 
 
-def pack(samples, prec):
-    if prec == 8:
-        return bytes(samples)
-    a = array.array("H", samples)
-    if sys.byteorder == "big":
-        a.byteswap()
-    return a.tobytes()
-
-
-def unpack(data, prec):
-    a = array.array("B" if prec == 8 else "H", data)
-    if prec > 8 and sys.byteorder == "big":
+def unpack(data, kind):
+    a = array.array({"u8": "B", "s8": "b", "u16le": "H", "s16le": "h"}[kind], data)
+    if a.itemsize == 2 and sys.byteorder == "big":
         a.byteswap()
     return a
+
+
+def pack(samples, kind):
+    a = array.array({"u8": "B", "s8": "b", "u16le": "H", "s16le": "h"}[kind], samples)
+    if a.itemsize == 2 and sys.byteorder == "big":
+        a.byteswap()
+    return a.tobytes()
 
 
 def sha256(path):
@@ -108,53 +108,53 @@ def main():
         if r.returncode:
             sys.exit(f"{tool} {args}: {r.stdout}{r.stderr}")
 
-    todo = {}
+    rows = ["\t".join(COLUMNS)]
+    identical = 0
     with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        for name, pattern, w, h, comps, prec, args in cases():
-            raw, j2k = tmp / "in.rawl", out / f"{name}.j2k"
-            raw.write_bytes(pack(image(pattern, w, h, comps, prec), prec))
-            run("opj_compress", "-i", raw, "-o", j2k, "-F", f"{w},{h},{comps},{prec},u", "-I", *args)
-            head = j2k.read_bytes()
-            if head[head.index(b"\xff\x52") + 13] != 0:
-                sys.exit(f"{name}: not irreversible")
-            todo[name] = (w, h, comps, prec, args)
+        raw, listing = Path(tmp) / "image.rawl", Path(tmp) / "decoded.tsv"
+        todo = {}
+        for name, pattern, w, h, comps, prec, sign, args in cases():
+            j2k = out / f"{name}.j2k"
+            kind = f"{sign}8" if prec == 8 else f"{sign}16le"
+            low = 1 << (prec - 1) if sign == "s" else 0
+            raw.write_bytes(pack([v - low for v in image(pattern, w, h, comps, prec)], kind))
+            run("opj_compress", "-i", raw, "-o", j2k, "-F", f"{w},{h},{comps},{prec},{sign}", "-I", *args)
+            data = j2k.read_bytes()
+            if data[data.index(b"\xff\x52") + 13] != 0:  # COD: the wavelet transform
+                sys.exit(f"{name}: not the irreversible transform")
+            todo[name] = (w, h, comps, prec, sign, kind, args)
 
-        subprocess.run(["java", "-Djava.awt.headless=true", "-cp", classpath, HERE / "Decode.java", out], check=True)
+        subprocess.run(["java", "-Djava.awt.headless=true", "-cp", classpath, HERE / "Decode.java", out, listing], check=True)
 
-        for line in (out / "decoded.tsv").read_text().splitlines():
-            name, period, file, *got = line.split("\t")
-            w, h, comps, prec, args = todo[name]
-            period = int(period)
-            if len(got) == 1:
-                print(line)
-                continue
-            mine = unpack((out / file).read_bytes(), prec)
-            opjs = []
-            for r in {0, period.bit_length() - 1}:
-                ref = tmp / "ref.rawl"
-                ref.unlink(missing_ok=True)
-                rr = subprocess.run([opj / "bin" / "opj_decompress", "-i", out / f"{name}.j2k", "-o", ref, "-r", str(r)], env=env, capture_output=True, text=True)
-                b = unpack(ref.read_bytes(), prec) if ref.exists() else []
-                if r == 0 and period > 1:
-                    b = [b[c * w * h + y * w + x] for c in range(comps) for y in range(0, h, period) for x in range(0, w, period)]
-                d = [abs(p - q) for p, q in zip(mine, b)]
-                opjs.append(f"r{r}: n={len(mine)}/{len(b)} max={max(d, default=-1)} mean={sum(d) / max(1, len(d)):.3f}")
-            print(name, period, *got, "|", w, h, comps, prec, "|", *opjs)
-            gw, gh = int(got[0]), int(got[1])
-            if period == 1: full = mine; fw = gw; fh = gh
-            if period > 1:
-                dec = [full[c * fw * fh + y * fw + x] for c in range(comps) for y in range(0, fh, period) for x in range(0, fw, period)]
-                print('  DECIM', name, period, len(dec) == len(mine), list(mine) == dec)
-            if period == 1 and (gw, gh) != (w, h):
-                best = []
-                for oy in range(gh - h + 1):
-                    for ox in range(gw - w + 1):
-                        d = [abs(mine[c * gw * gh + (y + oy) * gw + x + ox] - b[c * w * h + y * w + x]) for c in range(comps) for y in range(h) for x in range(w)]
-                        best.append((sum(d) / len(d), max(d), ox, oy))
-                m, mx, ox, oy = min(best)
-                pad = {mine[c * gw * gh + y * gw + x] for c in range(comps) for y in range(gh) for x in range(gw) if not (ox <= x < ox + w and oy <= y < oy + h)}
-                print('  ALIGN', name, args, m, mx, ox, oy, 'pad', sorted(pad)[:8], len(pad))
+        for line in listing.read_text().splitlines():
+            name, rw, rh, bands, got = line.split("\t")
+            rw, rh = int(rw), int(rh)
+            w, h, comps, prec, sign, kind, args = todo.pop(name)
+            j2k, file = out / f"{name}.j2k", out / f"{name}.raw"
+            # The raster starts at the origin of the reference grid. Keep the image area; the rest is 0.
+            x0, y0 = map(int, args[args.index("-d") + 1].split(",")) if "-d" in args else (0, 0)
+            if (rw, rh, int(bands)) != (x0 + w, y0 + h, comps):
+                sys.exit(f"{name}: raster {rw}x{rh}x{bands}")
+            raster = unpack(file.read_bytes(), got)
+            mine = [raster[(c * rh + y) * rw + x] for c in range(comps) for y in range(y0, rh) for x in range(x0, rw)]
+            if sum(map(abs, mine)) != sum(map(abs, raster)):
+                sys.exit(f"{name}: samples outside the image area")
+            file.write_bytes(pack(mine, got))
+
+            run("opj_decompress", "-i", j2k, "-o", raw)
+            ref = unpack(raw.read_bytes(), kind)
+            diff = [abs(a - b) for a, b in zip(mine, ref, strict=True)]
+            print(f"{name}: {got}, against opj_decompress: max {max(diff)}, mean {sum(diff) / len(diff):.3f}")
+            if sign == "s": print("   SIGNED", got, list(mine[:8]), list(ref[:8]))
+            elif max(diff) > 8 or sum(diff) / len(diff) > 1.5:
+                sys.exit(f"{name}: not close to opj_decompress")
+            identical += max(diff) == 0
+            rows.append("\t".join(map(str, (
+                name, w, h, comps, prec, {"u": "unsigned", "s": "signed"}[sign], got, sha256(j2k), sha256(file), " ".join(["-I", *args])))))
+    if todo or identical == len(rows) - 1:
+        sys.exit(f"not decoded: {list(todo)}, or every output is opj_decompress's")
+    (out / "manifest.tsv").write_text("\n".join(rows) + "\n")
+    print(f"{len(rows) - 1} images, {identical} equal to opj_decompress")
 
 
 if __name__ == "__main__":
