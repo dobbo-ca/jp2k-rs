@@ -32,7 +32,11 @@ jobs:
         include:
           - { scope: test, target: toolchain, runner: ubuntu-24.04 }
           - { scope: arm64, target: toolchain, runner: ubuntu-24.04-arm }
-          - { scope: parity, target: go-run, runner: ubuntu-24.04 }
+          # One per shard of the parity job (ci.yml): SHARD and SHARDS must match its matrix.
+          - { scope: parity-0, target: go-run, runner: ubuntu-24.04, args: "SHARD=0\nSHARDS=4" }
+          - { scope: parity-1, target: go-run, runner: ubuntu-24.04, args: "SHARD=1\nSHARDS=4" }
+          - { scope: parity-2, target: go-run, runner: ubuntu-24.04, args: "SHARD=2\nSHARDS=4" }
+          - { scope: parity-3, target: go-run, runner: ubuntu-24.04, args: "SHARD=3\nSHARDS=4" }
           - { scope: parity-arm64, target: go-sub, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -45,6 +49,7 @@ jobs:
           context: .
           file: .github/ci/Dockerfile
           target: ${{ matrix.target }}
+          build-args: ${{ matrix.args }}
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=jp2k-rs-${{ matrix.scope }}
