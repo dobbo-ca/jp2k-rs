@@ -1,1 +1,72 @@
 This crate is a Rust port of github.com/dobbo-ca/jp2k-go. The Go source it was ported from is vendored, for the parity tests, under tests/parity/go/upstream (Apache-2.0).
+
+----------------------------------------------------------------------
+
+Parts of this crate, and the same parts of the vendored Go source, are ported from OpenJPEG (https://github.com/uclouvain/openjpeg), with changes:
+
+- src/tier2/tagtree.rs: the tag tree (tgt.c)
+- src/tier2/mod.rs: the packet header bit reader (bio.c), the packet header and code-block segment parsing (t2.c), the position-based progression orders (pi.c) and the tile, precinct and code-block geometry (tcd.c)
+- src/tier1/mod.rs and src/tier1/passes.rs: the flags word layout, its updates and the sign context index (t1.h, t1.c)
+- src/tier1/mq.rs: the raw (bypass) bit reader (mqc_inl.h)
+- src/dsp/dwt.rs: the 1-D inverse 5/3 transform (dwt.c)
+- src/codestream/markers.rs: the merging of PPM marker data (j2k.c)
+
+OpenJPEG's LICENSE:
+
+The copyright in this software is being made available under the 2-clauses
+BSD License, included below. This software may be subject to other third
+party and contributor rights, including patent rights, and no such rights
+are granted under this license.
+
+Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
+Copyright (c) 2002-2014, Professor Benoit Macq
+Copyright (c) 2003-2014, Antonin Descampe
+Copyright (c) 2003-2009, Francois-Olivier Devaux
+Copyright (c) 2005, Herve Drolon, FreeImage Team
+Copyright (c) 2002-2003, Yannick Verschueren
+Copyright (c) 2001-2003, David Janssens
+Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France
+Copyright (c) 2012, CS Systemes d'Information, France
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+The headers of the OpenJPEG files listed above, which carry the same licence text, also name:
+
+Copyright (c) 2003-2007, Francois-Olivier Devaux
+Copyright (c) 2008, 2011-2012, Centre National d'Etudes Spatiales (CNES), FR
+Copyright (c) 2017, IntoPIX SA <support@intopix.com>
+Copyright (c) 2006-2007, Parvatha Elangovan
+Copyright (c) 2012, Carl Hetherington
+Copyright (c) 2007, Callum Lerwick <seg@haxxed.com>
+Copyright (c) 2008, Jerome Fimes, Communications & Systemes <jerome.fimes@c-s.fr>
+Copyright (c) 2007, Jonathan Ballard <dzonatas@dzonux.net>
+Copyright (c) 2010-2011, Kaori Hagihara
+
+----------------------------------------------------------------------
+
+The sign-coding context rule and the magnitude refinement context labels in src/tier1/mod.rs and src/tier1/passes.rs, and the same parts of the vendored Go source, are adapted from pdf.js (https://github.com/mozilla/pdf.js, src/core/jpx.js), with changes:
+
+Copyright 2012 Mozilla Foundation
+
+Licensed under the Apache License, Version 2.0; see the LICENSE file.
