@@ -3,7 +3,6 @@
 name: reference97
 on:
   workflow_dispatch:
-  push: { branches: [pdfstack-reference97-0c82] }
 permissions:
   contents: read
 concurrency:
