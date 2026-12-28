@@ -1233,30 +1233,40 @@ impl OutFmt {
     }
 
     fn put_chan_f16(&self, pix: &mut [u8], off: usize, ch: usize, v: &[f32]) {
+        // The wide formats have 2 or 8 bytes a pixel: with the size a constant the store loop has
+        // no length tests, and the 2-byte one vectorizes.
+        fn store<const BPP: usize>(pix: &mut [u8], at: usize, v: &[u16]) {
+            for (px, &s) in pix.as_chunks_mut::<BPP>().0.iter_mut().zip(v) {
+                px[at..at + 2].copy_from_slice(&s.to_be_bytes());
+            }
+        }
         let mut tmp = [0u16; 256];
-        let mut at = off + 2 * ch;
-        for v in v.chunks(tmp.len()) {
+        let pix = &mut pix[off..off + self.bpp * v.len()];
+        for (pix, v) in pix
+            .chunks_mut(self.bpp * tmp.len())
+            .zip(v.chunks(tmp.len()))
+        {
             let t = &mut tmp[..v.len()];
             dsp::pack_u16(t, v, 16);
-            for (px, &s) in pix[at..].chunks_mut(self.bpp).zip(t.iter()) {
-                px[..2].copy_from_slice(&s.to_be_bytes());
+            if self.bpp == 2 {
+                store::<2>(pix, 0, t);
+            } else {
+                store::<8>(pix, 2 * ch, t);
             }
-            at += v.len() * self.bpp;
         }
     }
 
     fn fill_alpha(&self, pix: &mut [u8], off: usize, n: usize) {
+        // Every caller has stored channel 0 of these pixels, so reading them faults no new page.
+        // As a 32-bit OR the loop vectorizes, which byte stores 4 apart do not.
         if self.bpp == 4 {
-            let p = &mut pix[off..off + 4 * n];
-            for i in (3..p.len()).step_by(4) {
-                p[i] = 0xff;
+            for px in pix[off..off + 4 * n].as_chunks_mut::<4>().0 {
+                *px = (u32::from_le_bytes(*px) | 0xff00_0000).to_le_bytes();
             }
             return;
         }
-        let p = &mut pix[off..off + 8 * n];
-        for i in (7..p.len()).step_by(8) {
-            p[i - 1] = 0xff;
-            p[i] = 0xff;
+        for px in pix[off..off + 8 * n].as_chunks_mut::<8>().0 {
+            *px = (u64::from_le_bytes(*px) | 0xffff << 48).to_le_bytes();
         }
     }
 
