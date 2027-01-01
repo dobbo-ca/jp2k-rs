@@ -1211,3 +1211,49 @@ fn a_decoder_keeps_no_canvas_of_a_failed_call() {
     let kept = LIVE.load(Relaxed) - base;
     assert!(kept < 1 << 20, "decode_components left {kept} bytes held");
 }
+
+/// 16384 components with no samples (XRsiz = YRsiz = 255 on an image at (1,1)) and 32
+/// decomposition levels, in `side` x `side` tiles of 1x1; only tile 0 has a tile-part.
+fn empty_components(side: u32) -> Vec<u8> {
+    const N: usize = 16384;
+    let mut siz = vec![0, 0];
+    for v in [1 + side, 1 + side, 1, 1, 1, 1, 1, 1] {
+        siz.extend(v.to_be_bytes());
+    }
+    siz.extend((N as u16).to_be_bytes());
+    siz.extend([7, 255, 255].repeat(N));
+    let mut qcd = vec![0x40];
+    qcd.extend([8 << 3; 97]);
+    [
+        vec![0xFF, 0x4F],
+        marker(0xFF51, &siz),
+        marker(0xFF52, &[0, 0, 0, 1, 0, 32, 4, 4, 0, 1]),
+        marker(0xFF5C, &qcd),
+        synth_tile_part(0, 0, 1, &[]),
+        vec![0xFF, 0xD9],
+    ]
+    .concat()
+}
+
+/// The geometry of components without samples is charged, and a tile without a tile-part and
+/// without samples costs nothing.
+#[test]
+fn empty_components_are_charged_and_cheap() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let all: Vec<usize> = (0..16384).collect();
+    let max_alloc = 8 << 20;
+    let data = empty_components(1);
+    let (r, heap) =
+        heap_peak(|| jp2k::decode_components(&data, &all, &with(1, max_alloc), &nc()).map(drop));
+    assert!(matches!(r, Err(Error::LimitExceeded(_))), "{r:?}");
+    assert!(
+        heap <= max_alloc + (4 << 20),
+        "heap {heap} over {max_alloc}"
+    );
+
+    let data = empty_components(32);
+    let start = std::time::Instant::now();
+    let r = jp2k::decode_components(&data, &all, &with(1, 4 << 30), &nc()).map(|p| p.len());
+    assert_eq!(r, Ok(all.len()));
+    assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+}

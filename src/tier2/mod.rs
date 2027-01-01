@@ -295,9 +295,16 @@ fn build_tile_geom_limits(
     tg.passes = passes_read(cs, tile);
     let (tile_cod, tile_coc, _) = tile_overrides(cs, tile);
     let mut total_precincts = 0usize;
-    tg.comps.truncate(siz.csiz as usize);
+    let csiz = siz.csiz as usize;
+    tg.comps.truncate(csiz);
+    // The tile's components, resolutions and bands exist with or without samples: charge them,
+    // each before it is reserved.
+    budget.charge(csiz * std::mem::size_of::<TileComponent>())?;
+    tg.comps
+        .try_reserve_exact(csiz - tg.comps.len())
+        .map_err(|_| Error::OutOfMemory)?;
 
-    for c in 0..siz.csiz as usize {
+    for c in 0..csiz {
         let xr = siz.components[c].xrsiz as i64;
         let yr = siz.components[c].yrsiz as i64;
 
@@ -340,9 +347,15 @@ fn build_tile_geom_limits(
         tcomp.tcy1 = ceil_div(ty1, yr);
         tcomp.num_resolutions = num_res;
         tcomp.resolutions.truncate(num_res);
+        // One band (LL) at resolution 0, three at every other.
+        budget.charge(
+            num_res * std::mem::size_of::<Resolution>()
+                + (3 * num_res - 2) * std::mem::size_of::<Band>(),
+        )?;
         tcomp
             .resolutions
-            .reserve_exact(num_res - tcomp.resolutions.len());
+            .try_reserve_exact(num_res - tcomp.resolutions.len())
+            .map_err(|_| Error::OutOfMemory)?;
 
         for r in 0..num_res {
             let levelno = (num_res - 1 - r) as u32;
@@ -429,6 +442,9 @@ fn build_tile_geom_limits(
             res.cbh = cblkhexp;
             let pw = res.pw;
             res.bands.truncate(num_bands);
+            res.bands
+                .try_reserve_exact(num_bands - res.bands.len())
+                .map_err(|_| Error::OutOfMemory)?;
 
             for b in 0..num_bands {
                 let mut subband_idx = 0usize;
@@ -1406,7 +1422,18 @@ fn decode_tile_data(
     budget.charge(seq.len() * std::mem::size_of::<PacketIndex>())?;
 
     let want = match want_of {
-        Some(f) => f(&*tg)?,
+        Some(f) => {
+            // `f`'s lists by component: the highest resolution and its window, twice over, and
+            // a window a resolution.
+            let mut n = 0;
+            for c in &tg.comps {
+                n += 2 * std::mem::size_of::<usize>()
+                    + std::mem::size_of::<Option<Vec<Rect>>>()
+                    + (c.num_resolutions + 1) * std::mem::size_of::<Rect>();
+            }
+            budget.charge(n)?;
+            f(&*tg)?
+        }
         None => None,
     };
     let mut all = true;

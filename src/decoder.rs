@@ -1499,6 +1499,13 @@ fn tile_touches(siz: &Siz, tile: u16, touch: &[Touch], reduce: u32) -> bool {
     false
 }
 
+/// Whether tile `tile` has no tile-part and no sample of any component (`live` holds their whole
+/// extents), which subsampling allows: there is nothing to read or write, so the decode builds
+/// nothing for it, however many components and tiles there are.
+fn vacant(cs: &Codestream, tile: u16, live: &[Touch]) -> bool {
+    cs.tile_part_index(tile).is_empty() && !tile_touches(&cs.siz, tile, live, 0)
+}
+
 /// For resolutions 0..=top of `tc`, the window each inverse DWT level computes so that `win`, a
 /// window of resolution `top`, comes out exact. A level computed on a window instead of the
 /// whole resolution is wrong only within `reach` samples of a window edge that is not a real
@@ -1783,8 +1790,9 @@ pub(crate) struct Scratch {
     order: Vec<u16>,
     seen: Vec<bool>,
     dec: Vec<bool>,
-    /// `comp_win`, for `tile_touches`.
+    /// `comp_win`, and every component's whole extent, for `tile_touches`.
     touch: Vec<Touch>,
+    live: Vec<Touch>,
     out_ch: Vec<usize>,
     out_planes: Vec<Option<(Rect, Vec<u16>)>>,
     canvas: Vec<Option<Vec<i32>>>,
@@ -1882,6 +1890,7 @@ fn decode_image_once(
         seen,
         dec: dec_buf,
         touch,
+        live,
         out_ch,
         out_planes,
         canvas,
@@ -1929,6 +1938,18 @@ fn decode_image_once(
     // A subsampled component (XRsiz/YRsiz != 1) is assembled on its own canvas at its own size
     // and upsampled after the last tile; every other component is written straight into the
     // output. `comp_origin` is the canvas origin in the component's own sample units.
+    // What the call holds by component: its sizes, origin and windows here, its output channel,
+    // plane and canvas below, and `component_set`'s flag.
+    budget.charge(
+        num_comps
+            * (3 * size_of::<usize>()
+                + size_of::<(i64, i64)>()
+                + size_of::<Rect>()
+                + 2 * size_of::<Touch>()
+                + size_of::<Option<(Rect, Vec<u16>)>>()
+                + size_of::<Option<Vec<i32>>>()
+                + size_of::<bool>()),
+    )?;
     fill(comp_w, num_comps, 0);
     fill(comp_h, num_comps, 0);
     fill(comp_origin, num_comps, (0, 0));
@@ -1959,6 +1980,13 @@ fn decode_image_once(
         (comp_w, comp_h, comp_origin, comp_win);
     touch_list(siz, comp_win.iter().copied(), touch);
     let touch: &[Touch] = touch;
+    let whole = full_region(siz);
+    touch_list(
+        siz,
+        (0..num_comps).map(|c| comp_window(siz, c, &whole)),
+        live,
+    );
+    let live: &[Touch] = live;
     for tp in &cs.tile_parts {
         // A region decode reads those tiles it touches.
         if !tp.rgn().is_empty()
@@ -2148,6 +2176,13 @@ fn decode_image_once(
             turn: &turn,
             done: false,
         };
+        if vacant(cs, tile_idx, live) {
+            let r = in_turn(&turn, k, cancel, |_| Ok(()));
+            abandon.done = true;
+            r?;
+            planned.store(k + 1, Ordering::Relaxed);
+            return Ok(());
+        }
         let mark = lane.budget.held();
         let spare = lane.scratch.planes.bytes;
         // What a `Decoder`'s kept tier-2 lists are charged as the tile begins.
@@ -2432,7 +2467,7 @@ fn decode_image_once(
             // The error came after tier 2 of this tile: run tier 2 of the tiles still to come,
             // as Go's Image did before it decoded anything.
             let mut cur = turn.m.into_inner().unwrap_or_else(|e| e.into_inner()).cur;
-            for &t in &tile_order[done..] {
+            for &t in tile_order[done..].iter().filter(|&&t| !vacant(cs, t, live)) {
                 let mark = budget.held();
                 plan_tile(
                     cs, data, t, round, comp_win, touch, reg.reduce, full, &mut cur, cancel, budget,
