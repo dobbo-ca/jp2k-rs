@@ -11,10 +11,11 @@ use crate::codestream::{
     quant_for, tile_overrides,
 };
 use crate::error::{Error, Result};
-use crate::limits::{Budget, held_by};
+use crate::limits::{Budget, check_cancel, held_by};
 use crate::tier1::{CB_BYPASS, CB_HT_MASK, CB_TERM_ALL};
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tagtree::{BitSource, TagTree};
 
@@ -911,38 +912,76 @@ fn packet_budget(data_bytes: usize, hdr_bytes: usize) -> i64 {
 // The generators below apply a record's layer/resolution/component window while generating, so
 // a narrow POC record costs only what it emits.
 
-fn lrcp_order(tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    for l in 0..rec.layno1 {
-        for r in rec.resno0..rec.resno1 {
-            for c in rec.compno0..rec.compno1 {
-                let comp = &tg.comps[c];
-                if r >= comp.num_resolutions {
-                    continue;
-                }
-                let res = &comp.resolutions[r];
-                for p in 0..res.pw * res.ph {
-                    s.add(l, r, c, p)?;
-                }
-            }
+/// A component resolution that has precincts: the resolution, the component and their number.
+type Live = (usize, usize, usize);
+
+/// Lists, in resolution then component order, the component resolutions of `resolutions` and
+/// `comps` that have precincts, charged to `budget` until the caller drops it. The layer loops of
+/// LRCP and RLCP run over this list: a component resolution without a precinct emits no packet,
+/// so no budget would count visiting it once per layer.
+fn live_resolutions(
+    tg: &TileGeom,
+    resolutions: Range<usize>,
+    comps: Range<usize>,
+    budget: &mut Budget,
+) -> Result<Vec<Live>> {
+    let live = || {
+        resolutions.clone().flat_map(|r| {
+            comps.clone().filter_map(move |c| {
+                let res = tg.comps[c].resolutions.get(r)?;
+                let n = res.pw * res.ph;
+                (n > 0).then_some((r, c, n))
+            })
+        })
+    };
+    let n = live().count();
+    budget.charge(n * std::mem::size_of::<Live>())?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+    v.extend(live());
+    Ok(v)
+}
+
+/// Appends layer `l` of every precinct of `live`.
+fn add_layer(l: usize, live: &[Live], s: &mut PacketSeq) -> Result<()> {
+    for &(r, c, n) in live {
+        for p in 0..n {
+            s.add(l, r, c, p)?;
         }
     }
     Ok(())
 }
 
-fn rlcp_order(tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    for r in rec.resno0..rec.resno1 {
+fn lrcp_order(
+    tg: &TileGeom,
+    rec: &PocRecord,
+    s: &mut PacketSeq,
+    budget: &mut Budget,
+) -> Result<()> {
+    let live = live_resolutions(tg, rec.resno0..rec.resno1, rec.compno0..rec.compno1, budget)?;
+    if !live.is_empty() {
         for l in 0..rec.layno1 {
-            for c in rec.compno0..rec.compno1 {
-                let comp = &tg.comps[c];
-                if r >= comp.num_resolutions {
-                    continue;
-                }
-                let res = &comp.resolutions[r];
-                for p in 0..res.pw * res.ph {
-                    s.add(l, r, c, p)?;
-                }
+            add_layer(l, &live, s)?;
+        }
+    }
+    budget.release(live.len() * std::mem::size_of::<Live>());
+    Ok(())
+}
+
+fn rlcp_order(
+    tg: &TileGeom,
+    rec: &PocRecord,
+    s: &mut PacketSeq,
+    budget: &mut Budget,
+) -> Result<()> {
+    for r in rec.resno0..rec.resno1 {
+        let live = live_resolutions(tg, r..r + 1, rec.compno0..rec.compno1, budget)?;
+        if !live.is_empty() {
+            for l in 0..rec.layno1 {
+                add_layer(l, &live, s)?;
             }
         }
+        budget.release(live.len() * std::mem::size_of::<Live>());
     }
     Ok(())
 }
@@ -1415,7 +1454,7 @@ fn decode_tile_data(
         s.seen = Some(set);
     }
     let (left, walk) = (s.left, s.walk);
-    let mut seq = poc_sequence(cs, tg, records, &mut s, *keep)?;
+    let mut seq = poc_sequence(cs, tg, records, &mut s, *keep, cancel, budget)?;
     cur.packets -= left - s.left;
     cur.walk -= walk - s.walk;
     budget.release(reserved);
@@ -1614,10 +1653,16 @@ fn tile_poc_records(
 
 /// Appends one record's packets (T.800 B.12.1) for its Ppoc order, restricted to its
 /// layer/resolution/component window (B.12.2).
-fn poc_order(cs: &Codestream, tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
+fn poc_order(
+    cs: &Codestream,
+    tg: &TileGeom,
+    rec: &PocRecord,
+    s: &mut PacketSeq,
+    budget: &mut Budget,
+) -> Result<()> {
     match rec.prg {
-        0 => lrcp_order(tg, rec, s),
-        1 => rlcp_order(tg, rec, s),
+        0 => lrcp_order(tg, rec, s, budget),
+        1 => rlcp_order(tg, rec, s, budget),
         2 => rpcl_order(cs, tg, rec, s),
         3 => pcrl_order(cs, tg, rec, s),
         4 => cprl_order(cs, tg, rec, s),
@@ -1635,12 +1680,15 @@ fn poc_sequence(
     records: &[PocRecord],
     s: &mut PacketSeq,
     keep: bool,
+    cancel: &AtomicBool,
+    budget: &mut Budget,
 ) -> Result<Vec<PacketIndex>> {
     let num_res = max_resolutions(tg);
     for rec in records {
+        check_cancel(cancel)?;
         let mut rec = *rec;
         rec.resno1 = rec.resno1.min(num_res);
-        poc_order(cs, tg, &rec, s)?;
+        poc_order(cs, tg, &rec, s, budget)?;
     }
     s.seen = None;
     let mut seq = std::mem::take(&mut s.seq);

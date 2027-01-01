@@ -505,3 +505,54 @@ fn many_components_region_of_one_tile() {
         start.elapsed()
     );
 }
+
+/// SOC SIZ COD QCD: 8-bit components (XRsiz, YRsiz), 32 wavelet levels, LRCP or RLCP, 65535
+/// layers, on an image from (1, 1) to (1 + `w`, 1 + `h`) in 1x1 tiles, then an empty tile-part
+/// for each of the first `parts` tiles. A component whose XRsiz exceeds its extent is empty.
+fn deep_layers(w: u32, h: u32, comps: &[(u8, u8)], prog: u8, parts: u16) -> Vec<u8> {
+    let mut s = vec![0, 0];
+    for v in [1 + w, 1 + h, 1, 1, 1, 1, 1, 1] {
+        s.extend(v.to_be_bytes());
+    }
+    s.extend((comps.len() as u16).to_be_bytes());
+    for &(x, y) in comps {
+        s.extend([7, x, y]);
+    }
+    let mut q = vec![0x40];
+    q.extend([8 << 3; 97]);
+    let mut b = [
+        vec![0xFF, 0x4F],
+        marker(0xFF51, &s),
+        marker(0xFF52, &[0, prog, 0xFF, 0xFF, 0, 32, 4, 4, 0, 1]),
+        marker(0xFF5C, &q),
+    ]
+    .concat();
+    for t in 0..parts {
+        b.extend(synth_tile_part(t, 0, 1, &[]));
+    }
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+/// The layer loops of LRCP and RLCP cost nothing where no resolution has a precinct: with no
+/// packet to emit, no budget stops them.
+#[test]
+fn layers_without_precincts() {
+    for prog in [0, 1] {
+        for (comps, tiles) in [(16384, 1), (4, 512)] {
+            let data = deep_layers(tiles, 1, &vec![(255, 255); comps], prog, tiles as u16);
+            let all: Vec<usize> = (0..comps).collect();
+            let start = Instant::now();
+            let r = jp2k::decode_components(&data, &all, &Options::default(), &nc());
+            assert_eq!(r.map(|p| p.len()), Ok(comps));
+            if comps == 4 {
+                assert!(jp2k::decode(&data, &Options::default(), &nc()).is_ok());
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "order {prog}, {comps} components, {tiles} tiles took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+}
