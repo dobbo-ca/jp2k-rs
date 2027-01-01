@@ -450,3 +450,55 @@ fn position_orders_with_xrsiz_2_and_3() {
         assert_eq!(r, Ok(2), "progression {prog}");
     }
 }
+
+/// PPM holds one run of packet headers per tile-part, in codestream order (T.800 A.7.4), so a
+/// tile whose tile-parts are not adjacent takes its own runs.
+#[test]
+fn ppm_interleaved_tile_parts() {
+    let body = [0x12u8, 0x34, 0x56, 0x78];
+    // (tile, tile-part, header, body); each tile has an empty packet and one with its block.
+    let t0: [(u16, u8, &[u8], &[u8]); 2] = [
+        (0, 0, &[0x00], &[]),
+        (0, 1, &[0b1010_1001, 0b0000_0000], &body), // 1 zero bit-plane, 1 pass, 4 bytes
+    ];
+    let t1: [(u16, u8, &[u8], &[u8]); 2] = [
+        (1, 0, &[0b1100_0100, 0b1000_0000], &body), // 3 zero bit-planes, 1 pass, 4 bytes
+        (1, 1, &[0x00], &[]),
+    ];
+    for parts in [[t0[0], t1[0], t1[1], t0[1]], [t0[0], t1[0], t0[1], t1[1]]] {
+        let mut inline = synth_head((16, 8), (8, 8), &[(1, 1)], 0, 2, None);
+        let mut ppm = inline.clone();
+        let mut z = vec![0u8]; // Zppm, then Nppm and headers of each tile-part
+        for (_, _, h, _) in parts {
+            z.extend((h.len() as u32).to_be_bytes());
+            z.extend(h);
+        }
+        ppm.extend(marker(0xFF60, &z));
+        for (t, p, h, b) in parts {
+            inline.extend(synth_tile_part(t, p, 2, &[h, b].concat()));
+            ppm.extend(synth_tile_part(t, p, 2, b));
+        }
+        inline.extend([0xFF, 0xD9]);
+        ppm.extend([0xFF, 0xD9]);
+
+        let o = one_thread();
+        let whole = |d: &[u8]| jp2k::decode(d, &o, &nc()).map(|r| r.pix);
+        let want = whole(&inline).unwrap();
+        assert_eq!((want[0], want[8]), (80, 116));
+        assert_eq!(whole(&ppm), Ok(want));
+        for x0 in [0, 8] {
+            let rect = jp2k::Rect {
+                x0,
+                y0: 0,
+                x1: x0 + 8,
+                y1: 8,
+            };
+            let region = |d: &[u8]| jp2k::decode_region(d, rect, 0, &o, &nc()).map(|r| r.pix);
+            let want = region(&inline).unwrap();
+            assert_eq!(region(&ppm), Ok(want.clone()), "region at {x0}");
+            let image = jp2k::Image::open(&ppm, &o, &nc()).unwrap();
+            let got = image.decode_region(rect, 0, &nc()).map(|r| r.pix);
+            assert_eq!(got, Ok(want), "Image region at {x0}");
+        }
+    }
+}

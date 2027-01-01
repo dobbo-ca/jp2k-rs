@@ -1699,9 +1699,10 @@ fn component_set(cs: &Codestream, comps: &[usize], dec: &mut Vec<bool>) -> Resul
 
 /// The tiles a decode of the component windows visits, in order. The PPM stream is ordered by
 /// the codestream APPEARANCE of the tile-parts it serves (T.800 A.7.4), which need not match
-/// tile index order. Tiles go in the order their first tile-part appears in the codestream so
-/// the shared PPM cursor consumes the right stretch of the stream for each tile; output is
-/// written by tile geometry, so it is order-independent. `order` is the result, `seen` scratch.
+/// tile index order. Tiles go in the order their first tile-part appears in the codestream, so
+/// that where every tile's tile-parts are adjacent the shared PPM cursor consumes the right
+/// stretch of the stream for each tile (else each tile takes its own runs, see
+/// `Codestream::ppm_runs`); output is written by tile geometry, so it is order-independent. `order` is the result, `seen` scratch.
 fn decode_order(
     cs: &Codestream,
     full: bool,

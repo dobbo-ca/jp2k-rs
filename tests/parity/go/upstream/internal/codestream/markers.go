@@ -307,6 +307,7 @@ type Codestream struct {
 	// concurrently on the same *Codestream.
 	ppmOnce   sync.Once
 	ppmData   []byte
+	ppmEnds   []int // see PPMRuns
 	ppmErr    error
 	pptOnce   sync.Once
 	pptByTile map[uint16][]byte
@@ -593,8 +594,36 @@ func countTileParts(data []byte, pos int) (n, last int) {
 // PPMHeaders returns the merged PPM packet-header stream, merged once
 // per Codestream.
 func (cs *Codestream) PPMHeaders() ([]byte, error) {
-	cs.ppmOnce.Do(func() { cs.ppmData, cs.ppmErr = mergePPM(cs.PPM) })
+	cs.ppmOnce.Do(cs.mergePPMOnce)
 	return cs.ppmData, cs.ppmErr
+}
+
+// PPMRuns returns where each tile-part's PPM run ends in PPMHeaders, run i
+// for Parts()[i], when a tile's runs are not adjacent there: its tile-parts
+// are interleaved with other tiles'. nil when every tile's are adjacent, or
+// there is not one run a tile-part: tiles then read the stream through one
+// shared cursor.
+func (cs *Codestream) PPMRuns() []int {
+	cs.ppmOnce.Do(cs.mergePPMOnce)
+	return cs.ppmEnds
+}
+
+func (cs *Codestream) mergePPMOnce() {
+	parts := len(cs.Parts())
+	data, ends, err := mergePPM(cs.PPM, parts)
+	cs.ppmData, cs.ppmErr = data, err
+	if err != nil || len(ends) != parts {
+		return
+	}
+	for t := 0; t+1 < len(cs.tpStart); t++ {
+		idx := cs.tpIdx[cs.tpStart[t]:cs.tpStart[t+1]]
+		for i := 1; i < len(idx); i++ {
+			if idx[i] != idx[i-1]+1 {
+				cs.ppmEnds = ends
+				return
+			}
+		}
+	}
 }
 
 // PPTHeaders returns tile's merged PPT packet-header stream, and false
@@ -631,7 +660,11 @@ func (cs *Codestream) PPTHeaders(tile uint16) ([]byte, bool, error) {
 // OpenJPEG j2k.c opj_j2k_merge_ppm): the Nppm fields themselves are framing
 // only and are stripped from the output, not part of the packet-header bit
 // stream mergePPM produces.
-func mergePPM(entries []PPMEntry) ([]byte, error) {
+//
+// It also returns where each run ends in the result, for the first parts+1
+// runs: enough to tell whether there is one a tile-part.
+func mergePPM(entries []PPMEntry, parts int) ([]byte, []int, error) {
+	var ends []int
 	sorted := append([]PPMEntry(nil), entries...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Z < sorted[j].Z })
 
@@ -654,10 +687,13 @@ func mergePPM(entries []PPMEntry) ([]byte, error) {
 		remaining = 0
 		for len(data) > 0 {
 			if len(data) < 4 {
-				return nil, fmt.Errorf("jp2k: PPM Zppm %d: not enough bytes to read Nppm", e.Z)
+				return nil, nil, fmt.Errorf("jp2k: PPM Zppm %d: not enough bytes to read Nppm", e.Z)
 			}
 			n := Be32(data[:4])
 			data = data[4:]
+			if len(ends) <= parts {
+				ends = append(ends, len(out)+int(n))
+			}
 			if uint64(len(data)) >= uint64(n) {
 				out = append(out, data[:n]...)
 				data = data[n:]
@@ -669,9 +705,9 @@ func mergePPM(entries []PPMEntry) ([]byte, error) {
 		}
 	}
 	if remaining != 0 {
-		return nil, fmt.Errorf("jp2k: corrupted PPM markers, %d bytes of the final Nppm run never arrived", remaining)
+		return nil, nil, fmt.Errorf("jp2k: corrupted PPM markers, %d bytes of the final Nppm run never arrived", remaining)
 	}
-	return out, nil
+	return out, ends, nil
 }
 
 // mergePPT concatenates PPT marker payloads for one tile, ascending by

@@ -1241,7 +1241,21 @@ func packetHeaderSource(cs *codestream.Codestream, tileIdx uint16, ppmPos *int) 
 		if err != nil {
 			return nil, false, nil, err
 		}
-		return hdrData, true, ppmPos, nil
+		ends := cs.PPMRuns()
+		if ends == nil {
+			return hdrData, true, ppmPos, nil
+		}
+		// The tile's own runs, one a tile-part in codestream order, which is
+		// also its TPsot order.
+		var own []byte
+		for _, i := range codestream.TilePartIndex(cs, tileIdx) {
+			start := 0
+			if i > 0 {
+				start = ends[i-1]
+			}
+			own = append(own, hdrData[start:ends[i]]...)
+		}
+		return own, true, new(int), nil
 	}
 	hdrData, ok, err := cs.PPTHeaders(tileIdx)
 	if err != nil {

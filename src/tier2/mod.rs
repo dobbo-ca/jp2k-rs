@@ -1270,7 +1270,7 @@ fn decode_tile_data(
     ts: &mut TileScratch,
 ) -> Result<()> {
     cur.start(cs, data_len);
-    let (hdr_data, use_hdr_src, mut hdr_pos) = packet_header_source(cs, tile, cur.ppm_pos)?;
+    let (hdr_data, use_hdr_src, mut hdr_pos) = packet_header_source(cs, tile, cur.ppm_pos, budget)?;
     let hdr_bytes = if use_hdr_src {
         hdr_data.len().saturating_sub(hdr_pos)
     } else {
@@ -1374,7 +1374,7 @@ fn decode_tile_data(
         cb_styles,
         tg,
         tile_data,
-        hdr_data,
+        &hdr_data,
         use_hdr_src,
         &mut hdr_pos,
         &seq,
@@ -1400,22 +1400,45 @@ fn decode_tile_data(
 
 /// Resolves T.800 B.9/A.7.2's PPM/PPT precedence: if the main header carries PPM markers, EVERY
 /// tile's packet headers come from the merged main-header stream, read via the caller's
-/// persistent cursor; otherwise a tile with PPT markers gets its own merged per-tile stream with
+/// persistent cursor, or, when some tile's tile-parts are not adjacent, from the runs of the
+/// tile's own tile-parts (T.800 A.7.4: one run a tile-part, in codestream order, which is also
+/// each tile's TPsot order) with a fresh cursor, a join of runs charged to `budget`; otherwise a tile with PPT markers gets its own merged per-tile stream with
 /// a fresh cursor (PPT is scoped to one tile, T.800 A.7.5); otherwise packet headers live inline
 /// in the tile data (`use_hdr_src` false), also with a fresh cursor since it is realigned to the
 /// tile-data body cursor on every packet anyway.
-fn packet_header_source(
-    cs: &Codestream,
+fn packet_header_source<'a>(
+    cs: &'a Codestream,
     tile: u16,
     ppm_pos: usize,
-) -> Result<(&[u8], bool, usize)> {
+    budget: &mut Budget,
+) -> Result<(Cow<'a, [u8]>, bool, usize)> {
     if !cs.ppm.is_empty() {
         let hdr = cs.ppm_headers()?;
-        return Ok((hdr, true, ppm_pos));
+        let Some(ends) = cs.ppm_runs()? else {
+            return Ok((Cow::Borrowed(hdr), true, ppm_pos));
+        };
+        let run = |&i: &u32| {
+            let i = i as usize;
+            &hdr[if i == 0 { 0 } else { ends[i - 1] }..ends[i]]
+        };
+        let idx = cs.tile_part_index(tile);
+        if let [i] = idx {
+            return Ok((Cow::Borrowed(run(i)), true, 0));
+        }
+        let n = idx.iter().map(|i| run(i).len()).sum();
+        budget.charge(n)?;
+        let mut joined = Vec::new();
+        joined
+            .try_reserve_exact(n)
+            .map_err(|_| Error::OutOfMemory)?;
+        for i in idx {
+            joined.extend_from_slice(run(i));
+        }
+        return Ok((Cow::Owned(joined), true, 0));
     }
     match cs.ppt_headers(tile)? {
-        None => Ok((&[], false, 0)),
-        Some(h) => Ok((h, true, 0)),
+        None => Ok((Cow::Borrowed(&[]), false, 0)),
+        Some(h) => Ok((Cow::Borrowed(h), true, 0)),
     }
 }
 
