@@ -955,28 +955,31 @@ fn rpcl_order(cs: &Codestream, tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq
     Ok(())
 }
 
-/// The finest common precinct pitch (in reference-grid units) over `comps`, the position step
-/// opj_pi_next_{rpcl,pcrl,cprl} all share: RPCL and PCRL take the min over every component,
-/// CPRL recomputes it per component.
+/// The position step of RPCL, PCRL and CPRL, in reference-grid units: the greatest common
+/// divisor of the precinct pitches over `comps`, so that every precinct's position is visited
+/// (T.800 B.12.1.3-5). OpenJPEG's pi.c takes the smallest pitch, which is the same wherever it
+/// divides the others, and skips precincts where it does not (XRsiz 2 and 3, say). RPCL and
+/// PCRL take every component, CPRL one at a time.
 fn precinct_step_xy(cs: &Codestream, tg: &TileGeom, comps: &[usize]) -> (i64, i64) {
-    let (mut dx, mut dy) = (-1i64, -1i64);
+    let (mut dx, mut dy) = (0i64, 0i64);
     for &ci in comps {
         let comp = &tg.comps[ci];
         let xr = cs.siz.components[ci].xrsiz as i64;
         let yr = cs.siz.components[ci].yrsiz as i64;
         for (r, res) in comp.resolutions.iter().enumerate() {
             let levelno = comp.num_resolutions - 1 - r;
-            let step_x = xr << (res.ppx as usize + levelno);
-            let step_y = yr << (res.ppy as usize + levelno);
-            if dx == -1 || step_x < dx {
-                dx = step_x;
-            }
-            if dy == -1 || step_y < dy {
-                dy = step_y;
-            }
+            dx = gcd(dx, xr << (res.ppx as usize + levelno));
+            dy = gcd(dy, yr << (res.ppy as usize + levelno));
         }
     }
     (dx, dy)
+}
+
+fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 fn ceil_div64(a: i64, b: i64) -> i64 {

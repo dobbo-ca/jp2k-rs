@@ -816,27 +816,30 @@ func rpclOrder(cs *codestream.Codestream, tg *TileGeom, rec pocRecord, s *packet
 	return nil
 }
 
-// precinctStepXY returns the finest common precinct pitch (in reference-grid
-// units) over comps, the position step opj_pi_next_{rpcl,pcrl,cprl} all
-// share (pi.c dx/dy, :513/:518): RPCL and PCRL take the min over every
-// component, CPRL recomputes it per component (cprlOrder passes one comp).
+func gcd64(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// precinctStepXY returns the position step of RPCL, PCRL and CPRL, in
+// reference-grid units: the greatest common divisor of the precinct pitches
+// over comps, so that every precinct's position is visited (T.800
+// B.12.1.3-5). OpenJPEG's pi.c takes the smallest pitch, which is the same
+// wherever it divides the others. RPCL and PCRL take every component, CPRL
+// one at a time (cprlOrder passes one comp).
 func precinctStepXY(cs *codestream.Codestream, tg *TileGeom, comps []int) (dx, dy int) {
 	// int64 avoids 386 32-bit shift wrap.
-	dx64, dy64 := int64(-1), int64(-1)
+	dx64, dy64 := int64(0), int64(0)
 	for _, ci := range comps {
 		comp := tg.Comps[ci]
 		xr := int64(cs.SIZ.Components[ci].XRsiz)
 		yr := int64(cs.SIZ.Components[ci].YRsiz)
 		for r, res := range comp.Resolutions {
 			levelno := comp.NumResolutions - 1 - r
-			stepX := xr << uint(int(res.ppx)+levelno)
-			stepY := yr << uint(int(res.ppy)+levelno)
-			if dx64 == -1 || stepX < dx64 {
-				dx64 = stepX
-			}
-			if dy64 == -1 || stepY < dy64 {
-				dy64 = stepY
-			}
+			dx64 = gcd64(dx64, xr<<uint(int(res.ppx)+levelno))
+			dy64 = gcd64(dy64, yr<<uint(int(res.ppy)+levelno))
 		}
 	}
 	return int(dx64), int(dy64)

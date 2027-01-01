@@ -7,6 +7,11 @@ components, and JP2 with `jP`, `ihdr`, `colr` (sRGB, greyscale) and `cdef`. RGN,
 and sYCC colour, HT block coding, `MCT=2` and more than 4 components (except through
 `decode_components`) are an `Error::Unsupported`.
 
+- RPCL and PCRL step by the greatest common divisor of the precinct pitches (T.800 B.12.1), where
+  OpenJPEG takes the smallest pitch and skips precincts of component subsampling factors that do
+  not divide each other (2 and 3). A file written that way, with those packets left out, is an
+  error here. The vendored Go (`tests/parity/go/upstream`) has the same change, as it does the
+  other fixes to it that parity needs.
 - Go's `context.Context` is a cancel flag (`&AtomicBool`), checked per tile, code-block, DWT
   level and packet batch, and returns `Error::Cancelled`.
 - Go's process-wide memory budget (`SetMemoryLimit`, decodes that wait for each other, the

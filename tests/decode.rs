@@ -437,3 +437,16 @@ fn poc_cepoc_zero_means_256() {
         assert_eq!(r, Ok(80), "CEpoc {cepoc}");
     }
 }
+
+/// 12x1, XRsiz 2 and 3, precincts 2 samples wide: component 0 has precincts at x = 0, 4, 8 and
+/// component 1 at x = 0, 6, so the position walk must step by 2, not by the smaller pitch 4
+/// (T.800 B.12.1.3). Five empty packets, in every progression order.
+#[test]
+fn position_orders_with_xrsiz_2_and_3() {
+    for prog in 0..5 {
+        let head = synth_head((12, 1), (12, 1), &[(2, 1), (3, 1)], prog, 1, Some(0xF1));
+        let data = [head, synth_tile_part(0, 0, 1, &[0; 5]), vec![0xFF, 0xD9]].concat();
+        let r = jp2k::decode_components(&data, &[0, 1], &one_thread(), &nc()).map(|p| p.len());
+        assert_eq!(r, Ok(2), "progression {prog}");
+    }
+}
