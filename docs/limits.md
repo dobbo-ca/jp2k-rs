@@ -113,6 +113,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   what one `Decoder` keeps after each of many calls, whose tier-2 lists grow at a new position
   each call, to what a fresh one keeps plus 256 KiB of tier-2 lists and 64 KiB of code-block
   lists. What a `Decoder` keeps is freed when it drops.
+- Tier-2 CPU is capped at 1024 units of work per codestream byte plus 2^20: one unit for each
+  code-block a packet header visits, and 64 for each resolution of each component of each tile
+  decoded, so components without samples in a tile, which no packet or code-block counts, are
+  bounded too. A stream over it is `Error::Invalid`.
 - Cancellation: set the `AtomicBool` passed to the call from any thread. Every thread of the
   call checks it per tile, code-block and row, stops, and the call returns `Error::Cancelled`
   once they have all returned. This holds when `decode` is called from a thread that is not a

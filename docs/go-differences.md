@@ -12,6 +12,9 @@ and sYCC colour, HT block coding, `MCT=2` and more than 4 components (except thr
   not divide each other (2 and 3). A file written that way, with those packets left out, is an
   error here. The vendored Go (`tests/parity/go/upstream`) has the same change, as it does the
   other fixes to it that parity needs.
+- Tier 2's work budget also charges 64 units for each component resolution of each tile (Go charges
+  only code-block inclusion), so a stream of many components without samples in many tiles is an
+  error here. No file with at least a byte of packets per component resolution can reach it.
 - Go's `context.Context` is a cancel flag (`&AtomicBool`), checked per tile, code-block, DWT
   level and packet batch, and returns `Error::Cancelled`.
 - Go's process-wide memory budget (`SetMemoryLimit`, decodes that wait for each other, the

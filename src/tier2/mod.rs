@@ -41,6 +41,12 @@ const MAX_CODE_BLOCKS_PER_TILE: i64 = 1 << 24;
 /// exact quantity (tcd.c opj_tcd_init_tile, l_nb_code_blocks) before allocating.
 const MAX_CODE_BLOCKS_PER_PRECINCT: usize = 1 << 20;
 
+/// What one resolution of one tile component costs of the tier-2 work budget
+/// (`T2_WORK_PER_BYTE`): a component with no samples in a tile has no packet or code-block that
+/// any other budget counts, and every tile visits it. A resolution with samples has a packet of
+/// at least a byte, worth `T2_WORK_PER_BYTE`, so real files stay far under.
+const COMPONENT_RESOLUTION_WORK: i64 = 64;
+
 /// Bounds the materialized packet sequence: a degenerate progression (huge layer count, or an
 /// RPCL precinct pitch of 1 driving a reference-grid walk of the whole tile) must not cost more
 /// than the bytes actually available.
@@ -236,6 +242,7 @@ pub fn build_tile_geom(cs: &Codestream, tile: u16, budget: &mut Budget) -> Resul
         tile,
         MAX_PACKETS_PER_TILE,
         MAX_CODE_BLOCKS_PER_TILE,
+        &mut { i64::MAX },
         budget,
         &mut tg,
     )?;
@@ -270,6 +277,7 @@ fn build_tile_geom_limits(
     tile: u16,
     max_packets: i64,
     max_code_blocks: i64,
+    work: &mut i64,
     budget: &mut Budget,
     tg: &mut TileGeom,
 ) -> Result<()> {
@@ -312,6 +320,13 @@ fn build_tile_geom_limits(
             return Err(invalid!(
                 "component {c} has {} custom precinct sizes for {num_res} resolutions",
                 ps.len()
+            ));
+        }
+
+        *work -= COMPONENT_RESOLUTION_WORK * num_res as i64;
+        if *work < 0 {
+            return Err(invalid!(
+                "tile {tile} exceeds the tile component work budget for the input size"
             ));
         }
 
@@ -1118,7 +1133,8 @@ pub struct Cursor {
     work: i64,
 }
 
-/// Caps tier-2 packet-header CPU per decode.
+/// Caps tier-2 CPU per decode: code-block inclusion in packet headers, and the geometry of each
+/// tile's component resolutions.
 const T2_WORK_PER_BYTE: i64 = 1 << 10;
 const T2_WORK_SLACK: i64 = 1 << 20;
 
@@ -1347,6 +1363,7 @@ fn decode_tile_data(
         tile,
         pkt_budget,
         ch_cb_budget.min(cur.code_blocks),
+        &mut cur.work,
         budget,
         tg,
     )?;

@@ -452,3 +452,56 @@ fn many_components_many_packets() {
         );
     }
 }
+
+/// Component 0 at XRsiz = YRsiz = 1 and 16383 more at 255, on a `w` x `h` grid of 1x1 tiles,
+/// each with one empty packet per component that has a sample there.
+fn many_components(w: u32, h: u32) -> Vec<u8> {
+    let mut comps = vec![(255u8, 255u8); 16384];
+    comps[0] = (1, 1);
+    let mut b = synth_head((w, h), (1, 1), &comps, 0, 1, None);
+    for t in 0..(w * h) as u16 {
+        let body = vec![0; if t == 0 { comps.len() } else { 1 }];
+        b.extend(synth_tile_part(t, 0, 1, &body));
+    }
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+/// Tiles times components is charged to the tier-2 work budget: a component without samples in a
+/// tile has no precinct or code-block that any other budget counts.
+#[test]
+fn many_components_many_tiles() {
+    let data = many_components(64, 64);
+    let start = Instant::now();
+    let r = jp2k::decode_components(&data, &[0], &Options::default(), &nc());
+    assert!(
+        matches!(&r, Err(Error::Invalid(m)) if m.contains("work budget")),
+        "{:?}",
+        r.map(|p| p.len())
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+/// A region of one tile does not scan every component for every tile-part it skips.
+#[test]
+fn many_components_region_of_one_tile() {
+    let data = many_components(255, 257);
+    let rect = jp2k::Rect {
+        x0: 0,
+        y0: 0,
+        x1: 1,
+        y1: 1,
+    };
+    let start = Instant::now();
+    let r = jp2k::decode_region_components(&data, rect, 0, &[0], &Options::default(), &nc());
+    assert_eq!(r.map(|p| p.len()), Ok(1));
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "took {:?}",
+        start.elapsed()
+    );
+}

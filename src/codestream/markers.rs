@@ -324,6 +324,8 @@ pub struct Codestream {
     ppt_merged: OnceLock<Result<HashMap<u16, Vec<u8>>>>,
     tp_start: Vec<u32>,
     tp_idx: Vec<u32>,
+    /// `coc`'s indices ordered by component; `coc` itself stays in codestream order.
+    pub(crate) coc_by_comp: Vec<u32>,
 }
 
 /// The merged PPM stream.
@@ -392,6 +394,7 @@ pub(crate) struct ParseBufs {
     seen: Vec<u32>,
     tp_start: Vec<u32>,
     tp_idx: Vec<u32>,
+    coc_by_comp: Vec<u32>,
 }
 
 impl ParseBufs {
@@ -405,6 +408,7 @@ impl ParseBufs {
             mut tile_parts,
             tp_start,
             tp_idx,
+            coc_by_comp,
             ..
         } = cs;
         self.components = siz.components;
@@ -422,6 +426,7 @@ impl ParseBufs {
         self.parts = tile_parts;
         self.tp_start = tp_start;
         self.tp_idx = tp_idx;
+        self.coc_by_comp = coc_by_comp;
     }
 }
 
@@ -690,12 +695,19 @@ pub(crate) fn parse_tiles_in(
         std::mem::take(&mut bufs.tp_idx),
     );
     index_tile_parts(&parts, &mut tp_start, &mut tp_idx);
+    let mut coc_by_comp = std::mem::take(&mut bufs.coc_by_comp);
+    coc_by_comp.clear();
+    coc_by_comp.extend(0..hm.coc.len() as u32);
+    // By index within a component, so that the first COC of one stays first.
+    coc_by_comp.sort_unstable_by_key(|&i| (hm.coc[i as usize].component_index, i));
+    let mut qcc = hm.qcc;
+    sort_by_component(&mut qcc, keep);
     Ok(Codestream {
         siz,
         cod,
         coc: hm.coc,
         qcd,
-        qcc: hm.qcc,
+        qcc,
         rgn: hm.rgn,
         poc: hm.poc,
         com: hm.com,
@@ -710,6 +722,7 @@ pub(crate) fn parse_tiles_in(
         ppt_merged: OnceLock::new(),
         tp_start,
         tp_idx,
+        coc_by_comp,
     })
 }
 
@@ -776,6 +789,20 @@ fn count_tile_parts(data: &[u8], mut pos: usize) -> (usize, usize) {
         pos += psot as usize;
     }
     (n, last)
+}
+
+/// Orders a header's QCCs by component, for `quant_for`'s binary search, keeping the codestream
+/// order of a component's own. Without `keep` a header has one a component, and no stable sort
+/// (which allocates) is needed.
+fn sort_by_component(qcc: &mut [Qcc], keep: bool) {
+    if qcc.is_sorted_by_key(|q| q.component_index) {
+        return;
+    }
+    if keep {
+        qcc.sort_by_key(|q| q.component_index);
+    } else {
+        qcc.sort_unstable_by_key(|q| q.component_index);
+    }
 }
 
 /// A counting sort of the tile-parts by tile, into `start` and `idx`: tile t's parts are at
@@ -1891,7 +1918,11 @@ fn parse_tile_part(
             cod: hm.cod,
             coc: hm.coc,
             qcd: hm.qcd,
-            qcc: hm.qcc,
+            qcc: {
+                let mut qcc = hm.qcc;
+                sort_by_component(&mut qcc, ps.keep);
+                qcc
+            },
             rgn: hm.rgn,
             poc: hm.poc,
             com: hm.com,

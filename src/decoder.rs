@@ -1456,19 +1456,36 @@ fn comp_window(siz: &Siz, c: usize, reg: &Region) -> Rect {
     }
 }
 
-/// Whether tile `tile` holds any sample of the component windows, without building its
-/// geometry. It is per component because a subsampled component's window can reach a sample of
-/// a tile the reference-grid region itself misses.
-fn tile_touches(siz: &Siz, tile: u16, comp_win: &[Rect], reduce: u32) -> bool {
+/// A component window to test tiles against, with the component's XRsiz and YRsiz.
+type Touch = (i64, i64, Rect);
+
+/// Fills `out` with what `tile_touches` needs of the component windows `wins`, in component
+/// order: the empty ones left out and each distinct one once, so that a test per tile does not
+/// cost a scan of every component.
+fn touch_list(siz: &Siz, wins: impl Iterator<Item = Rect>, out: &mut Vec<Touch>) {
+    out.clear();
+    out.extend(
+        siz.components
+            .iter()
+            .zip(wins)
+            .filter(|(_, w)| !w.empty())
+            .map(|(c, w)| (c.xrsiz as i64, c.yrsiz as i64, w)),
+    );
+    out.sort_unstable_by_key(|&(xr, yr, w)| (xr, yr, w.x0, w.y0, w.x1, w.y1));
+    out.dedup();
+}
+
+/// Whether tile `tile` holds any sample of the component windows in `touch`, without building
+/// its geometry. It is per component because a subsampled component's window can reach a sample
+/// of a tile the reference-grid region itself misses.
+fn tile_touches(siz: &Siz, tile: u16, touch: &[Touch], reduce: u32) -> bool {
     let p = tile as i64 % siz.tiles_wide as i64;
     let q = tile as i64 / siz.tiles_wide as i64;
     let tx0 = (siz.xtosiz as i64 + p * siz.xtsiz as i64).max(siz.xosiz as i64);
     let tx1 = (siz.xtosiz as i64 + (p + 1) * siz.xtsiz as i64).min(siz.xsiz as i64);
     let ty0 = (siz.ytosiz as i64 + q * siz.ytsiz as i64).max(siz.yosiz as i64);
     let ty1 = (siz.ytosiz as i64 + (q + 1) * siz.ytsiz as i64).min(siz.ysiz as i64);
-    for (c, w) in comp_win.iter().enumerate() {
-        let xr = siz.components[c].xrsiz as i64;
-        let yr = siz.components[c].yrsiz as i64;
+    for &(xr, yr, ref w) in touch {
         let t = Rect {
             x0: ceil_div_pow2(ceil_div(tx0, xr), reduce),
             y0: ceil_div_pow2(ceil_div(ty0, yr), reduce),
@@ -1704,11 +1721,12 @@ fn component_set(cs: &Codestream, comps: &[usize], dec: &mut Vec<bool>) -> Resul
 fn decode_order(
     cs: &Codestream,
     full: bool,
-    comp_win: &[Rect],
+    touch: &[Touch],
     reduce: u32,
     order: &mut Vec<u16>,
     seen: &mut Vec<bool>,
-) {
+    cancel: &AtomicBool,
+) -> Result<()> {
     let siz = &cs.siz;
     let num_tiles = siz.tiles_wide as usize * siz.tiles_high as usize;
     order.clear();
@@ -1728,8 +1746,10 @@ fn decode_order(
     }
     if !full && cs.ppm.is_empty() {
         // Without PPM an untouched tile needs no work at all.
-        order.retain(|&t| tile_touches(siz, t, comp_win, reduce));
+        check_cancel(cancel)?;
+        order.retain(|&t| tile_touches(siz, t, touch, reduce));
     }
+    Ok(())
 }
 
 /// A decode's output: an image, or planes of raw samples.
@@ -1763,6 +1783,8 @@ pub(crate) struct Scratch {
     order: Vec<u16>,
     seen: Vec<bool>,
     dec: Vec<bool>,
+    /// `comp_win`, for `tile_touches`.
+    touch: Vec<Touch>,
     out_ch: Vec<usize>,
     out_planes: Vec<Option<(Rect, Vec<u16>)>>,
     canvas: Vec<Option<Vec<i32>>>,
@@ -1781,7 +1803,7 @@ struct RegionBufs {
     parts: Vec<(usize, usize)>,
     out: Vec<u8>,
     comps: Vec<codestream::SizComponent>,
-    wins: Vec<Rect>,
+    wins: Vec<Touch>,
 }
 
 impl Scratch {
@@ -1859,6 +1881,7 @@ fn decode_image_once(
         order: tile_order,
         seen,
         dec: dec_buf,
+        touch,
         out_ch,
         out_planes,
         canvas,
@@ -1934,15 +1957,17 @@ fn decode_image_once(
     }
     let (comp_w, comp_h, comp_origin, comp_win): (&[usize], &[usize], &[(i64, i64)], &[Rect]) =
         (comp_w, comp_h, comp_origin, comp_win);
+    touch_list(siz, comp_win.iter().copied(), touch);
+    let touch: &[Touch] = touch;
     for tp in &cs.tile_parts {
         // A region decode reads those tiles it touches.
         if !tp.rgn().is_empty()
-            && (full || !plan || tile_touches(siz, tp.sot.isot, comp_win, reg.reduce))
+            && (full || !plan || tile_touches(siz, tp.sot.isot, touch, reg.reduce))
         {
             return Err(unsupported!("region-of-interest (RGN) not supported"));
         }
     }
-    decode_order(cs, full, comp_win, reg.reduce, tile_order, seen);
+    decode_order(cs, full, touch, reg.reduce, tile_order, seen, cancel)?;
     let tile_order: &[u16] = tile_order;
     let data_len = data.len();
 
@@ -2127,7 +2152,7 @@ fn decode_image_once(
         let spare = lane.scratch.planes.bytes;
         // What a `Decoder`'s kept tier-2 lists are charged as the tile begins.
         let kept = lane.scratch.t2_bytes;
-        if !full && !tile_touches(siz, tile_idx, comp_win, reg.reduce) {
+        if !full && !tile_touches(siz, tile_idx, touch, reg.reduce) {
             // The shared PPM cursor still has to pass this tile.
             let r = in_turn(&turn, k, cancel, |cur| {
                 tier2::decode_tile(cs, data, tile_idx, cur, None, cancel, &mut lane.budget)
@@ -2410,7 +2435,7 @@ fn decode_image_once(
             for &t in &tile_order[done..] {
                 let mark = budget.held();
                 plan_tile(
-                    cs, data, t, round, comp_win, reg.reduce, full, &mut cur, cancel, budget,
+                    cs, data, t, round, comp_win, touch, reg.reduce, full, &mut cur, cancel, budget,
                 )?;
                 budget.release_to(mark);
             }
@@ -2493,6 +2518,7 @@ fn plan_tile(
     tile_idx: u16,
     round: Rounding,
     comp_win: &[Rect],
+    touch: &[Touch],
     reduce: u32,
     full: bool,
     cur: &mut Cursor,
@@ -2500,7 +2526,7 @@ fn plan_tile(
     budget: &mut Budget,
 ) -> Result<()> {
     let siz = &cs.siz;
-    if !full && !tile_touches(siz, tile_idx, comp_win, reduce) {
+    if !full && !tile_touches(siz, tile_idx, touch, reduce) {
         tier2::decode_tile(cs, data, tile_idx, cur, None, cancel, budget)?;
         return Ok(());
     }
@@ -2788,13 +2814,19 @@ fn region_of(siz: &Siz, rect: Rect, reduce: u32) -> Result<Region> {
 
 /// `rect` at `reduce` as a region of `cs`, or an error if `cs` cannot give it. `wins` is scratch
 /// for the component windows.
-fn check_region(cs: &Codestream, rect: Rect, reduce: u32, wins: &mut Vec<Rect>) -> Result<Region> {
+fn check_region(
+    cs: &Codestream,
+    rect: Rect,
+    reduce: u32,
+    wins: &mut Vec<Touch>,
+    cancel: &AtomicBool,
+) -> Result<Region> {
     let reg = region_of(&cs.siz, rect, reduce)?;
     // OpenJPEG checks every COD/COC it reads, used by a tile or not, and never reads the
     // tile-parts of tiles the region misses; skip those here too. The main COD, the main COCs,
     // then those of the tile-parts, in that order.
-    wins.clear();
-    wins.extend((0..cs.siz.components.len()).map(|c| comp_window(&cs.siz, c, &reg)));
+    let all = (0..cs.siz.components.len()).map(|c| comp_window(&cs.siz, c, &reg));
+    touch_list(&cs.siz, all, wins);
     let check = |s: &CodingStyle| -> Result<()> {
         if reduce > s.num_decomp_levels as u32 {
             return Err(invalid!(
@@ -2809,6 +2841,7 @@ fn check_region(cs: &Codestream, rect: Rect, reduce: u32, wins: &mut Vec<Rect>) 
         check(&c.coding_style)?;
     }
     for tp in &cs.tile_parts {
+        check_cancel(cancel)?;
         if !tile_touches(&cs.siz, tp.sot.isot, wins, reduce) {
             continue;
         }
@@ -2941,8 +2974,8 @@ fn sparse_file(
     let Ok(reg) = region_of(&siz, rect, reduce) else {
         return Ok(false);
     };
-    wins.clear();
-    wins.extend((0..siz.components.len()).map(|c| comp_window(&siz, c, &reg)));
+    let all = (0..siz.components.len()).map(|c| comp_window(&siz, c, &reg));
+    touch_list(&siz, all, wins);
     // Walk the SOTs by their Psot, noting the tile-parts to keep.
     let mut total = prefix.len() + hdr.len() + 2;
     loop {
@@ -3266,7 +3299,7 @@ fn decode_region_inner(
                 cancel,
                 &mut s.parse,
             )?;
-            let reg = check_region(&cs, rect, reduce as u32, &mut rb.wins)?;
+            let reg = check_region(&cs, rect, reduce as u32, &mut rb.wins, cancel)?;
             let r = decode_image(
                 &cs,
                 stream,
@@ -3745,7 +3778,7 @@ impl<'a> Image<'a> {
             if !(0..=32).contains(&reduce) {
                 return Err(invalid!("reduce {reduce} out of range"));
             }
-            let reg = check_region(cs, rect, reduce as u32, &mut s.region.wins)?;
+            let reg = check_region(cs, rect, reduce as u32, &mut s.region.wins, cancel)?;
             with_ledger(&self.opts, self.data.len(), s, |s, budget| {
                 budget.charge(cs.parse_cost.max(0) as usize)?;
                 decode_image(
