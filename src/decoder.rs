@@ -3068,10 +3068,19 @@ fn with_ledger<T>(
     s: &mut Scratch,
     f: impl FnOnce(&mut Scratch, &mut Budget) -> Result<T>,
 ) -> Result<T> {
-    // Lanes a panic left behind are freed before the call charges anything.
+    // Lanes a panic left behind are freed before the call charges anything, and so are the
+    // canvases and planes of a call that did not finish.
+    let drop_canvases = |s: &mut Scratch| {
+        s.canvas.clear();
+        s.out_planes.clear();
+    };
     s.lanes.clear();
+    drop_canvases(s);
     let mut budget = Budget::for_call_in(opts, input_len, &mut s.acct);
     let r = f(s, &mut budget);
+    if r.is_err() {
+        drop_canvases(s);
+    }
     s.keep_ledger(&budget);
     r
 }

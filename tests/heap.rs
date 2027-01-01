@@ -1193,3 +1193,21 @@ fn a_decoder_keeps_no_heavy_tier_2_uncharged_into_light_tiles() {
         &heavy_tier_2_then_light_tiles(),
     );
 }
+
+/// A `Decoder` keeps no canvas or plane of a call that failed.
+#[test]
+fn a_decoder_keeps_no_canvas_of_a_failed_call() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 8192x8192, 2 components with YRsiz 2, and a tile with no packet data.
+    let head = synth_head((8192, 8192), (8192, 8192), &[(1, 2), (1, 2)], 0, 1, None);
+    let data = [head, synth_tile_part(0, 0, 1, &[]), vec![0xFF, 0xD9]].concat();
+    let o = with(1, 1 << 30);
+    let mut dec = Decoder::new();
+    let base = LIVE.load(Relaxed);
+    assert!(dec.decode(&data, &o, &nc()).is_err());
+    let kept = LIVE.load(Relaxed) - base;
+    assert!(kept < 1 << 20, "decode left {kept} bytes held");
+    assert!(dec.decode_components(&data, &[0, 1], &o, &nc()).is_err());
+    let kept = LIVE.load(Relaxed) - base;
+    assert!(kept < 1 << 20, "decode_components left {kept} bytes held");
+}
