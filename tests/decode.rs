@@ -383,3 +383,23 @@ fn cancel_stops_interrupted_config_reader() {
         Error::Cancelled
     );
 }
+
+fn one_thread() -> jp2k::Options {
+    let mut o = jp2k::Options::default();
+    o.limits.max_threads = 1;
+    o
+}
+
+/// An Lblock that makes every length field longer than 32 bits is rejected as it is read: counting
+/// on would overflow, and the loop is not cancellable.
+#[test]
+fn lblock_is_bounded() {
+    let mut t = vec![0b1110_1111]; // present, included, 0 zero bit-planes, 1 pass, then ones
+    t.extend([0xFF, 0x7F].repeat(8));
+    t.push(0);
+    let e = jp2k::decode(&synth_one_block(1, &[], &t), &one_thread(), &nc()).unwrap_err();
+    assert!(
+        matches!(&e, Error::Invalid(m) if m.contains("Lblock")),
+        "{e}"
+    );
+}

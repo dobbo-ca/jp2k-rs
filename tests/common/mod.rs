@@ -495,3 +495,73 @@ pub fn ceil_div(a: i64, b: i64) -> i64 {
 pub fn ceil_div_pow2(a: i64, b: u32) -> i64 {
     (a + (1i64 << b) - 1) >> b
 }
+
+/// A marker segment: id, length, payload.
+pub fn marker(id: u16, p: &[u8]) -> Vec<u8> {
+    [
+        &id.to_be_bytes()[..],
+        &(p.len() as u16 + 2).to_be_bytes(),
+        p,
+    ]
+    .concat()
+}
+
+/// SOC SIZ COD QCD: 8-bit components (XRsiz, YRsiz), no wavelet levels, 64x64 code-blocks, 5/3,
+/// from a grid of `w` x `h` in `tw` x `th` tiles, both at the origin.
+pub fn synth_head(
+    (w, h): (u32, u32),
+    (tw, th): (u32, u32),
+    comps: &[(u8, u8)],
+    prog: u8,
+    layers: u16,
+    precincts: Option<u8>,
+) -> Vec<u8> {
+    let mut s = vec![0, 0];
+    for v in [w, h, 0, 0, tw, th, 0, 0] {
+        s.extend(v.to_be_bytes());
+    }
+    s.extend((comps.len() as u16).to_be_bytes());
+    for &(x, y) in comps {
+        s.extend([7, x, y]);
+    }
+    let l = layers.to_be_bytes();
+    let mut c = vec![
+        precincts.is_some() as u8,
+        prog,
+        l[0],
+        l[1],
+        0,
+        0,
+        4,
+        4,
+        0,
+        1,
+    ];
+    c.extend(precincts);
+    [
+        vec![0xFF, 0x4F],
+        marker(0xFF51, &s),
+        marker(0xFF52, &c),
+        marker(0xFF5C, &[0x40, 48]),
+    ]
+    .concat()
+}
+
+/// SOT, SOD and `body`.
+pub fn synth_tile_part(isot: u16, tpsot: u8, tnsot: u8, body: &[u8]) -> Vec<u8> {
+    let len = (14 + body.len() as u32).to_be_bytes();
+    let p = [&isot.to_be_bytes()[..], &len, &[tpsot, tnsot]].concat();
+    [&marker(0xFF90, &p)[..], &[0xFF, 0x93], body].concat()
+}
+
+/// `synth_head`'s stream of one 8x8 tile and component with `main` markers and tile data `data`.
+pub fn synth_one_block(layers: u16, main: &[u8], data: &[u8]) -> Vec<u8> {
+    let head = synth_head((8, 8), (8, 8), &[(1, 1)], 0, layers, None);
+    [
+        &head[..],
+        main,
+        &synth_tile_part(0, 0, 1, data),
+        &[0xFF, 0xD9],
+    ]
+    .concat()
+}

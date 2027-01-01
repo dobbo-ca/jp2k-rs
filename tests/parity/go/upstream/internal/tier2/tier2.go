@@ -1524,6 +1524,10 @@ func decodePackets(cod *codestream.COD, cbStyles []uint8, tg *TileGeom, tileData
 							break
 						}
 						st.lblock++
+						// Every length field is at least Lblock bits.
+						if st.lblock > 32 {
+							return out, fmt.Errorf("jp2k: code-block %d Lblock exceeds 32", cbno)
+						}
 					}
 
 					rect := prc.cbRect(cbno)

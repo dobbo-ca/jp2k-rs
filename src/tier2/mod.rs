@@ -1710,7 +1710,13 @@ fn decode_packets(
 
                     let numnewpasses = read_coding_passes(&mut br)?;
                     while br.read_bit_impl()? != 0 {
-                        prc.cb[cbno].lblock += 1;
+                        let lblock = &mut prc.cb[cbno].lblock;
+                        *lblock += 1;
+                        // Every length field is at least Lblock bits: stop here, where a run of
+                        // ones cannot overflow the count or outlast a cancel.
+                        if *lblock > 32 {
+                            return Err(invalid!("code-block {cbno} Lblock exceeds 32"));
+                        }
                     }
 
                     let rect = prc.cb_rect(cbno);
