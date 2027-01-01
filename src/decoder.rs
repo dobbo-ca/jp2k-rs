@@ -3182,9 +3182,8 @@ fn raster_of(d: Decoded) -> Result<Raster> {
 /// are the same for every value); `max_pixels`, `max_width`, `max_height` and `max_output` cap
 /// the size of the result. `cancel` is checked per tile, code-block and row on every thread.
 ///
-/// Call this from a plain thread when `cancel` matters. From a worker thread of another rayon pool
-/// (inside that pool's `par_iter`, say), a wait inside the call may run that pool's other jobs,
-/// such as another decode, so the time to return after `cancel` is set is not bounded there.
+/// On a worker thread of a rayon pool (inside a `par_iter`, say) the call runs on that thread alone,
+/// whatever `max_threads` is: to use more threads, call it from a thread that is no rayon worker.
 ///
 /// # Errors
 /// [`Error::LimitExceeded`] over any of those limits, [`Error::Cancelled`] when `cancel` is set,

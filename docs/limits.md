@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | field | default | unit | error when exceeded |
 |---|---|---|---|
 | `max_alloc` | 4 GiB | bytes | `Error::LimitExceeded` |
-| `max_threads` | `std::thread::available_parallelism()`, or 1; a call uses at most the pool's size (see [threading.md](threading.md)) | threads | none: the call uses fewer |
+| `max_threads` | `std::thread::available_parallelism()`, or 1; a call uses at most the pool's size, and 1 on a rayon worker thread (see [threading.md](threading.md)) | threads | none: the call uses fewer |
 | `max_pixels` | 2^28 (Go's) | pixels of the result | `Error::LimitExceeded` |
 | `max_width`, `max_height` | `u32::MAX` | pixels of the result | `Error::LimitExceeded` |
 | `max_input` | 4 GiB | bytes a reader entry point reads | `Error::LimitExceeded` |
@@ -119,10 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   bounded too. A stream over it is `Error::Invalid`.
 - Cancellation: set the `AtomicBool` passed to the call from any thread. Every thread of the
   call checks it per tile, code-block and row, stops, and the call returns `Error::Cancelled`
-  once they have all returned. This holds when `decode` is called from a thread that is not a
-  worker of another rayon pool. From such a worker (inside a `par_iter` of the caller's own
-  rayon pool, say), a wait inside the call may run that pool's other jobs, such as another decode,
-  so the time to return after a cancel is not bounded there: call from a plain thread. The first error of a call stops new work on every thread, and the
+  once they have all returned. The first error of a call stops new work on every thread, and the
   error returned is the one a serial run gives.
 - A panic on any thread is caught and returned as `Error::Internal`.
 - Other errors: `Error::Invalid` (malformed input), `Error::Unsupported` (valid input this
