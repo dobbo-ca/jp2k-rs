@@ -680,6 +680,8 @@ pub(crate) fn parse_tiles_in(
                 ));
             }
         }
+        // `Ppm::run_ends`, made with the merged header stream.
+        ps.account(size_of::<usize>() as i64 * runs_kept(&parts) as i64, 0, pos)?;
     }
 
     let mut warnings = ps.warnings;
@@ -831,6 +833,16 @@ fn index_tile_parts(parts: &[TilePart], start: &mut Vec<u32>, idx: &mut Vec<u32>
     start.truncate(n + 1);
 }
 
+/// How many PPM runs `merge_ppm` notes the ends of: none when every tile's tile-parts are
+/// adjacent, else one more than `parts`, enough to tell whether there is one a tile-part.
+fn runs_kept(parts: &[TilePart]) -> usize {
+    // A tile's first tile-part has TPsot 0, and the others follow in order.
+    let interleaved = parts
+        .windows(2)
+        .any(|p| p[1].sot.tpsot != 0 && p[1].sot.isot != p[0].sot.isot);
+    if interleaved { parts.len() + 1 } else { 0 }
+}
+
 impl Codestream {
     /// Tile `tile`'s indices into `tile_parts`, in codestream order.
     pub fn tile_part_index(&self, tile: u16) -> &[u32] {
@@ -858,13 +870,8 @@ impl Codestream {
     fn merged_ppm(&self) -> Result<&Ppm> {
         self.ppm_merged
             .get_or_init(|| {
-                let parts = self.tile_parts.len();
-                let (headers, mut run_ends) = merge_ppm(&self.ppm, parts)?;
-                let adjacent = self.tp_start.windows(2).all(|t| {
-                    let idx = &self.tp_idx[t[0] as usize..t[1] as usize];
-                    idx.windows(2).all(|p| p[1] == p[0] + 1)
-                });
-                if adjacent || run_ends.len() != parts {
+                let (headers, mut run_ends) = merge_ppm(&self.ppm, runs_kept(&self.tile_parts))?;
+                if run_ends.len() != self.tile_parts.len() {
                     run_ends = Vec::new();
                 }
                 Ok(Ppm { headers, run_ends })
@@ -902,10 +909,11 @@ impl Codestream {
 
 /// Concatenates PPM marker payloads, ascending by Zppm, applying the Nppm length framing that
 /// spans marker boundaries (T.800 A.7.4): the Nppm fields are framing only and are stripped.
-/// Also returns where each run ends in the result, for the first `parts` + 1 runs: enough to
-/// tell whether there is one a tile-part.
-fn merge_ppm(entries: &[PpmEntry], parts: usize) -> Result<(Vec<u8>, Vec<usize>)> {
+/// Also returns where each of the first `runs` runs ends in the result.
+fn merge_ppm(entries: &[PpmEntry], runs: usize) -> Result<(Vec<u8>, Vec<usize>)> {
     let mut ends = Vec::new();
+    ends.try_reserve_exact(runs)
+        .map_err(|_| Error::OutOfMemory)?;
     let mut sorted: Vec<&PpmEntry> = entries.iter().collect();
     sorted.sort_by_key(|e| e.z);
     let size: usize = sorted.iter().map(|e| e.data.len()).sum();
@@ -929,7 +937,7 @@ fn merge_ppm(entries: &[PpmEntry], parts: usize) -> Result<(Vec<u8>, Vec<usize>)
             }
             let n = be32(data) as u64;
             data = &data[4..];
-            if ends.len() <= parts {
+            if ends.len() < runs {
                 ends.push(out.len().saturating_add(n as usize));
             }
             if data.len() as u64 >= n {
