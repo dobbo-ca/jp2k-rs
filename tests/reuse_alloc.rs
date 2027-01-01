@@ -232,6 +232,10 @@ fn second_decode_allocates_nothing() {
         "region_rgb_97.j2k",
         "gray16x3_97_nomct.j2k",
         "gray_box_m5.jp2",
+        "b_rlcp.j2k",
+        "c_rpcl.j2k",
+        "gray128x96_pcrl.j2k",
+        "gray128x96_cprl.j2k",
     ] {
         cases.push((name, Call::Whole));
     }

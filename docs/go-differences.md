@@ -7,11 +7,12 @@ components, and JP2 with `jP`, `ihdr`, `colr` (sRGB, greyscale) and `cdef`. RGN,
 and sYCC colour, HT block coding, `MCT=2` and more than 4 components (except through
 `decode_components`) are an `Error::Unsupported`.
 
-- RPCL and PCRL step by the greatest common divisor of the precinct pitches (T.800 B.12.1), where
-  OpenJPEG takes the smallest pitch and skips precincts of component subsampling factors that do
-  not divide each other (2 and 3). A file written that way, with those packets left out, is an
-  error here. The vendored Go (`tests/parity/go/upstream`) has the same change, as it does the
-  other fixes to it that parity needs.
+- RPCL and PCRL visit every position where a precinct starts (T.800 B.12.1), where OpenJPEG steps
+  by the smallest precinct pitch and skips precincts of component subsampling factors that do not
+  divide each other (2 and 3). A file written that way, with those packets left out, is an error
+  here. The walk budget is charged for the positions visited, not for an estimate from the pitch.
+  The vendored Go (`tests/parity/go/upstream`) has the same change, as it does the other fixes to
+  it that parity needs.
 - Tier 2's work budget also charges 64 units for each component resolution of each tile (Go charges
   only code-block inclusion), so a stream of many components without samples in many tiles is an
   error here. No file with at least a byte of packets per component resolution can reach it.

@@ -451,6 +451,29 @@ fn position_orders_with_xrsiz_2_and_3() {
     }
 }
 
+/// A position walk costs what it visits, so a file with few precincts far apart stays within the
+/// walk budget whatever the greatest common divisor of their pitches is (1 here, with 1x1
+/// precincts). Every packet is empty.
+#[test]
+fn position_orders_with_coprime_subsampling() {
+    for w in [12u32, 40, 255] {
+        for a in [1u8, 2, 3, 7, 15, 31, 254] {
+            for b in [a + 1, 16, 255] {
+                let n = |r: u8| w.div_ceil(r as u32).pow(2) as usize;
+                let packets = vec![0; n(a) + n(b)];
+                for prog in 0..5 {
+                    let head = synth_head((w, w), (w, w), &[(a, a), (b, b)], prog, 1, Some(0));
+                    let tile = synth_tile_part(0, 0, 1, &packets);
+                    let data = [head, tile, vec![0xFF, 0xD9]].concat();
+                    let r = jp2k::decode_components(&data, &[0, 1], &one_thread(), &nc());
+                    let r = r.map(|p| p.len());
+                    assert_eq!(r, Ok(2), "{w}x{w}, XRsiz {a} and {b}, progression {prog}");
+                }
+            }
+        }
+    }
+}
+
 /// PPM holds one run of packet headers per tile-part, in codestream order (T.800 A.7.4), so a
 /// tile whose tile-parts are not adjacent takes its own runs.
 #[test]
