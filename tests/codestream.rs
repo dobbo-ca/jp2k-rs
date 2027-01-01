@@ -120,3 +120,38 @@ fn parse_checks_max_alloc() {
         Err(jp2k::Error::LimitExceeded(_))
     ));
 }
+
+/// COC and QCC are found by component whatever order a header holds them in, main or tile-part.
+#[test]
+fn coc_and_qcc_out_of_component_order() {
+    // COC for component 1 (2 levels) then 0 (3 levels), QCC for 1 (3 guard bits) then 0 (4).
+    let overrides = [
+        segment(0xFF53, &[1, 0, 2, 2, 2, 0, 0]),
+        segment(0xFF53, &[0, 0, 3, 2, 2, 0, 0]),
+        segment(0xFF5D, &[1, 3 << 5, 8]),
+        segment(0xFF5D, &[0, 4 << 5, 8]),
+    ]
+    .concat();
+    for in_tile in [false, true] {
+        let mut b = head(0, 1);
+        if !in_tile {
+            b.extend(&overrides);
+        }
+        b.extend(sot());
+        if in_tile {
+            b.extend(&overrides);
+        }
+        b.extend([0xFF, 0x93, 1, 2, 0xFF, 0xD9]);
+        let cs = fuzz::parse(&b, &limits(), &nc()).unwrap();
+        let (cod, coc, _) = fuzz::tile_overrides(&cs, 0);
+        for (c, levels, guard) in [(0, 3, 4), (1, 2, 3)] {
+            let style = fuzz::effective_coding_style(&cs, cod, &coc, c);
+            assert_eq!(style.num_decomp_levels, levels, "component {c}");
+            assert_eq!(
+                fuzz::quant_for(&cs, 0, c).guard_bits,
+                guard,
+                "component {c}"
+            );
+        }
+    }
+}

@@ -38,6 +38,13 @@ How `Limits::max_threads` and the worker pool work. The other limits are in [lim
     entry, sized from the input (none for a small one, never more than `max_threads`), and every
     stage shares them. `tests/threads.rs` forces this with a hidden `Options` field.
   The pool changes speed only, not the bytes.
+- A call made on a rayon worker thread, of any pool (inside a `par_iter`, `scope`, `spawn` or
+  `install`), runs on that thread alone, whatever `max_threads` and the pool are, with the same
+  output. A rayon worker that waits for a scope runs other queued jobs of its own pool meanwhile,
+  so a threaded decode inside a caller's `par_iter` would start the next decode on the same stack
+  (until it overflows) and re-enter any lock or `RefCell` borrow held across the call. To decode
+  many small images, loop over them in rayon; for one large image, call from a thread that is not
+  a rayon worker.
 
 ## Dependencies
 

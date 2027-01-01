@@ -6,6 +6,10 @@ import "fmt"
 // both code-block inclusion and zero-bitplane signalling. State is
 // persistent across packets: it lives on the precinct for the life of the
 // tile, not per packet.
+// tagUnknown is a node's value until a bit resolves it: above every
+// threshold, which is at most the layer count, 65535.
+const tagUnknown = 1<<31 - 1
+
 type tagTreeNode struct {
 	value  int32
 	low    int32
@@ -44,7 +48,7 @@ func newTagTree(w, h int) *tagTree {
 
 	nodes := make([]tagTreeNode, numnodes)
 	for i := range nodes {
-		nodes[i] = tagTreeNode{value: 999, low: 0, parent: -1}
+		nodes[i] = tagTreeNode{value: tagUnknown, low: 0, parent: -1}
 	}
 
 	nodeIdx := 0
@@ -136,5 +140,5 @@ func (t *tagTree) excluded(threshold int32) bool {
 		return true
 	}
 	root := &t.nodes[len(t.nodes)-1]
-	return root.value == 999 && root.low >= threshold
+	return root.value == tagUnknown && root.low >= threshold
 }

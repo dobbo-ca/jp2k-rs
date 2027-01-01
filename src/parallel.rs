@@ -50,14 +50,18 @@ mod rayon {
             Err(())
         }
     }
+
+    pub fn current_thread_index() -> Option<usize> {
+        None
+    }
 }
 
 /// Worker threads that decodes share. Create one, keep it, and pass it in `Options::pool`: each
 /// call then runs its parallel passes on these threads instead of starting new ones, so small
 /// images use threads too. A call without one uses the crate's lazy shared pool (see
 /// `Options::pool`); a caller's pool always wins. `Limits::max_threads` still caps the threads one
-/// call uses, the caller included, and a call on a pool uses at most the pool's size. Clones share
-/// the threads.
+/// call uses, the caller included, and a call on a pool uses at most the pool's size. A call made
+/// on a rayon worker thread (of any pool) runs on that thread alone. Clones share the threads.
 #[derive(Clone, Debug)]
 pub struct ThreadPool(pub(crate) Arc<rayon::ThreadPool>);
 
@@ -109,8 +113,13 @@ const PER_CALL_BYTES_PER_THREAD: usize = 8 << 10;
 /// The pool one call runs on, and whether the call built it: the caller's, else (with
 /// `max_threads` above 1) the shared one, else, when the shared one cannot be built or
 /// `Options::per_call_pool` is set, one made now and sized from `input_len`. `None` runs the
-/// call on its own thread.
+/// call on its own thread, as every call made on a rayon worker does.
 pub(crate) fn pool_for(opts: &Options, input_len: usize) -> (Option<ThreadPool>, bool) {
+    // A rayon worker that waits for a scope runs other jobs of its own pool: the caller's next
+    // decode would start on this stack, under any lock it holds.
+    if rayon::current_thread_index().is_some() {
+        return (None, false);
+    }
     if let Some(p) = &opts.pool {
         return (Some(p.clone()), false);
     }

@@ -53,7 +53,8 @@
 //!   call takes at most `max_threads` threads from the pool, the calling thread included, and at
 //!   most the pool's size, as Go uses `GOMAXPROCS`. If the shared pool cannot be built, the call
 //!   starts one set of workers of its own at entry, sized from the input (none for a small
-//!   one), which every stage shares. The pool changes speed only, not the bytes.
+//!   one), which every stage shares. The pool changes speed only, not the bytes. A call made on
+//!   a rayon worker thread (in a `par_iter`, say) uses no pool: it runs on that thread alone.
 //! - Cancellation: set the `AtomicBool` passed to the call, from any thread; every thread of
 //!   the call stops at its next tile, code-block or row and the call returns
 //!   `Error::Cancelled`.
@@ -175,7 +176,8 @@ pub struct Options {
     /// pool's size.
     /// If that cannot be built, the call starts one pool of its own at entry, sized from the
     /// input, for all its stages. `max_threads` 1 never touches any pool, and never builds the
-    /// shared one. The bytes are the same either way.
+    /// shared one. Nor does a call made on a rayon worker thread (in a `par_iter`, say), which
+    /// runs on that thread alone. The bytes are the same either way.
     pub pool: Option<ThreadPool>,
     /// For tests: skip the shared pool and build the call's own workers (see `pool`).
     #[doc(hidden)]

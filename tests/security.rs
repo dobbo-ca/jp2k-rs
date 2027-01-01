@@ -430,3 +430,162 @@ fn reader_input_is_charged_to_max_alloc() {
     assert!(jp2k::decode_reader(&data[..], &at(hi), &nc).is_err());
     assert!(jp2k::decode_reader(&data[..], &at(hi + data.len()), &nc).is_ok());
 }
+
+/// One tile of 16383 components and 64 layers of empty packets: time is linear in the packets,
+/// not components times packets, for one component and for all of them.
+#[test]
+fn many_components_many_packets() {
+    const N: usize = 16383;
+    let head = synth_head((1, 1), (1, 1), &[(1, 1); N], 0, 64, None);
+    let tile = synth_tile_part(0, 0, 1, &vec![0; 64 * N]);
+    let data = [head, tile, vec![0xFF, 0xD9]].concat();
+    let all: Vec<usize> = (0..N).collect();
+    for comps in [&all[..1], &all[..]] {
+        let start = Instant::now();
+        let r = jp2k::decode_components(&data, comps, &Options::default(), &nc());
+        assert_eq!(r.map(|p| p.len()), Ok(comps.len()));
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{} components took {:?}",
+            comps.len(),
+            start.elapsed()
+        );
+    }
+}
+
+/// Component 0 at XRsiz = YRsiz = 1 and 16383 more at 255, on a `w` x `h` grid of 1x1 tiles,
+/// each with one empty packet per component that has a sample there.
+fn many_components(w: u32, h: u32) -> Vec<u8> {
+    let mut comps = vec![(255u8, 255u8); 16384];
+    comps[0] = (1, 1);
+    let mut b = synth_head((w, h), (1, 1), &comps, 0, 1, None);
+    for t in 0..(w * h) as u16 {
+        let body = vec![0; if t == 0 { comps.len() } else { 1 }];
+        b.extend(synth_tile_part(t, 0, 1, &body));
+    }
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+/// Tiles times components is charged to the tier-2 work budget: a component without samples in a
+/// tile has no precinct or code-block that any other budget counts.
+#[test]
+fn many_components_many_tiles() {
+    let data = many_components(64, 64);
+    let start = Instant::now();
+    let r = jp2k::decode_components(&data, &[0], &Options::default(), &nc());
+    assert!(
+        matches!(&r, Err(Error::Invalid(m)) if m.contains("work budget")),
+        "{:?}",
+        r.map(|p| p.len())
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+/// A region of one tile does not scan every component for every tile-part it skips.
+#[test]
+fn many_components_region_of_one_tile() {
+    let data = many_components(255, 257);
+    let rect = jp2k::Rect {
+        x0: 0,
+        y0: 0,
+        x1: 1,
+        y1: 1,
+    };
+    let start = Instant::now();
+    let r = jp2k::decode_region_components(&data, rect, 0, &[0], &Options::default(), &nc());
+    assert_eq!(r.map(|p| p.len()), Ok(1));
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+/// SOC SIZ COD QCD: 8-bit components (XRsiz, YRsiz), 32 wavelet levels, LRCP or RLCP, 65535
+/// layers, on an image from (1, 1) to (1 + `w`, 1 + `h`) in 1x1 tiles, then an empty tile-part
+/// for each of the first `parts` tiles. A component whose XRsiz exceeds its extent is empty.
+fn deep_layers(w: u32, h: u32, comps: &[(u8, u8)], prog: u8, parts: u16) -> Vec<u8> {
+    let mut s = vec![0, 0];
+    for v in [1 + w, 1 + h, 1, 1, 1, 1, 1, 1] {
+        s.extend(v.to_be_bytes());
+    }
+    s.extend((comps.len() as u16).to_be_bytes());
+    for &(x, y) in comps {
+        s.extend([7, x, y]);
+    }
+    let mut q = vec![0x40];
+    q.extend([8 << 3; 97]);
+    let mut b = [
+        vec![0xFF, 0x4F],
+        marker(0xFF51, &s),
+        marker(0xFF52, &[0, prog, 0xFF, 0xFF, 0, 32, 4, 4, 0, 1]),
+        marker(0xFF5C, &q),
+    ]
+    .concat();
+    for t in 0..parts {
+        b.extend(synth_tile_part(t, 0, 1, &[]));
+    }
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+/// The layer loops of LRCP and RLCP cost nothing where no resolution has a precinct: with no
+/// packet to emit, no budget stops them.
+#[test]
+fn layers_without_precincts() {
+    for prog in [0, 1] {
+        for (comps, tiles) in [(16384, 1), (4, 512)] {
+            let data = deep_layers(tiles, 1, &vec![(255, 255); comps], prog, tiles as u16);
+            let all: Vec<usize> = (0..comps).collect();
+            let start = Instant::now();
+            let r = jp2k::decode_components(&data, &all, &Options::default(), &nc());
+            assert_eq!(r.map(|p| p.len()), Ok(comps));
+            if comps == 4 {
+                assert!(jp2k::decode(&data, &Options::default(), &nc()).is_ok());
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "order {prog}, {comps} components, {tiles} tiles took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+}
+
+/// A cancel is seen while a region call picks its tiles, each tested against 16384 distinct
+/// component windows.
+#[test]
+fn cancel_while_a_region_picks_its_tiles() {
+    let comps: Vec<(u8, u8)> = (0..16384)
+        .map(|c| (128 + (c % 128) as u8, 128 + (c / 128) as u8))
+        .collect();
+    let data = deep_layers(255, 256, &comps, 0, 1);
+    let rect = jp2k::Rect {
+        x0: 0,
+        y0: 0,
+        x1: 254,
+        y1: 256,
+    };
+    let cancel = nc();
+    let start = Instant::now();
+    let all: Vec<usize> = (0..comps.len()).collect();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        jp2k::decode_region_components(&data, rect, 0, &all, &Options::default(), &cancel)
+            .map(|p| p.len())
+    });
+    assert_eq!(r, Err(Error::Cancelled));
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        start.elapsed()
+    );
+}

@@ -383,3 +383,145 @@ fn cancel_stops_interrupted_config_reader() {
         Error::Cancelled
     );
 }
+
+fn one_thread() -> jp2k::Options {
+    let mut o = jp2k::Options::default();
+    o.limits.max_threads = 1;
+    o
+}
+
+/// An Lblock that makes every length field longer than 32 bits is rejected as it is read: counting
+/// on would overflow, and the loop is not cancellable.
+#[test]
+fn lblock_is_bounded() {
+    let mut t = vec![0b1110_1111]; // present, included, 0 zero bit-planes, 1 pass, then ones
+    t.extend([0xFF, 0x7F].repeat(8));
+    t.push(0);
+    let e = jp2k::decode(&synth_one_block(1, &[], &t), &one_thread(), &nc()).unwrap_err();
+    assert!(
+        matches!(&e, Error::Invalid(m) if m.contains("Lblock")),
+        "{e}"
+    );
+}
+
+/// A code-block first included in the last of the layers: the tag tree's "unknown" value must be
+/// above any layer index.
+#[test]
+fn first_inclusion_past_layer_999() {
+    let last_layer = |layers: u16| {
+        let l = layers as usize - 1;
+        let mut t = vec![0u8; l]; // l empty packets
+        // present; inclusion tag tree: l zeros, 1; zero bit-planes 01; 1 pass; Lblock 3; length 4
+        let s = format!("1{}10100100", "0".repeat(l));
+        for c in s.as_bytes().chunks(8) {
+            let bit = |(i, &b): (usize, &u8)| (b - b'0') << (7 - i);
+            t.push(c.iter().enumerate().map(bit).sum());
+        }
+        t.extend([0x12, 0x34, 0x56, 0x78]);
+        synth_one_block(layers, &[], &t)
+    };
+    for n in [1, 999, 1000, 1001, 2001] {
+        let r = jp2k::decode(&last_layer(n), &one_thread(), &nc()).map(|r| r.pix[0]);
+        assert_eq!(r, Ok(80), "{n} layers");
+    }
+}
+
+/// CEpoc = 0 means 256 (T.800 Table A.32), not an empty component range.
+#[test]
+fn poc_cepoc_zero_means_256() {
+    for cepoc in [1, 0] {
+        // RSpoc 0, CSpoc 0, LYEpoc 1, REpoc 1, CEpoc, LRCP
+        let poc = marker(0xFF5F, &[0, 0, 0, 1, 1, cepoc, 0]);
+        let data = synth_one_block(1, &poc, &[0b1101_0010, 0, 0x12, 0x34, 0x56, 0x78]);
+        let r = jp2k::decode(&data, &one_thread(), &nc()).map(|r| r.pix[0]);
+        assert_eq!(r, Ok(80), "CEpoc {cepoc}");
+    }
+}
+
+/// 12x1, XRsiz 2 and 3, precincts 2 samples wide: component 0 has precincts at x = 0, 4, 8 and
+/// component 1 at x = 0, 6, so the position walk must step by 2, not by the smaller pitch 4
+/// (T.800 B.12.1.3). Five empty packets, in every progression order.
+#[test]
+fn position_orders_with_xrsiz_2_and_3() {
+    for prog in 0..5 {
+        let head = synth_head((12, 1), (12, 1), &[(2, 1), (3, 1)], prog, 1, Some(0xF1));
+        let data = [head, synth_tile_part(0, 0, 1, &[0; 5]), vec![0xFF, 0xD9]].concat();
+        let r = jp2k::decode_components(&data, &[0, 1], &one_thread(), &nc()).map(|p| p.len());
+        assert_eq!(r, Ok(2), "progression {prog}");
+    }
+}
+
+/// A position walk costs what it visits, so a file with few precincts far apart stays within the
+/// walk budget whatever the greatest common divisor of their pitches is (1 here, with 1x1
+/// precincts). Every packet is empty.
+#[test]
+fn position_orders_with_coprime_subsampling() {
+    for w in [12u32, 40, 255] {
+        for a in [1u8, 2, 3, 7, 15, 31, 254] {
+            for b in [a + 1, 16, 255] {
+                let n = |r: u8| w.div_ceil(r as u32).pow(2) as usize;
+                let packets = vec![0; n(a) + n(b)];
+                for prog in 0..5 {
+                    let head = synth_head((w, w), (w, w), &[(a, a), (b, b)], prog, 1, Some(0));
+                    let tile = synth_tile_part(0, 0, 1, &packets);
+                    let data = [head, tile, vec![0xFF, 0xD9]].concat();
+                    let r = jp2k::decode_components(&data, &[0, 1], &one_thread(), &nc());
+                    let r = r.map(|p| p.len());
+                    assert_eq!(r, Ok(2), "{w}x{w}, XRsiz {a} and {b}, progression {prog}");
+                }
+            }
+        }
+    }
+}
+
+/// PPM holds one run of packet headers per tile-part, in codestream order (T.800 A.7.4), so a
+/// tile whose tile-parts are not adjacent takes its own runs.
+#[test]
+fn ppm_interleaved_tile_parts() {
+    let body = [0x12u8, 0x34, 0x56, 0x78];
+    // (tile, tile-part, header, body); each tile has an empty packet and one with its block.
+    let t0: [(u16, u8, &[u8], &[u8]); 2] = [
+        (0, 0, &[0x00], &[]),
+        (0, 1, &[0b1010_1001, 0b0000_0000], &body), // 1 zero bit-plane, 1 pass, 4 bytes
+    ];
+    let t1: [(u16, u8, &[u8], &[u8]); 2] = [
+        (1, 0, &[0b1100_0100, 0b1000_0000], &body), // 3 zero bit-planes, 1 pass, 4 bytes
+        (1, 1, &[0x00], &[]),
+    ];
+    for parts in [[t0[0], t1[0], t1[1], t0[1]], [t0[0], t1[0], t0[1], t1[1]]] {
+        let mut inline = synth_head((16, 8), (8, 8), &[(1, 1)], 0, 2, None);
+        let mut ppm = inline.clone();
+        let mut z = vec![0u8]; // Zppm, then Nppm and headers of each tile-part
+        for (_, _, h, _) in parts {
+            z.extend((h.len() as u32).to_be_bytes());
+            z.extend(h);
+        }
+        ppm.extend(marker(0xFF60, &z));
+        for (t, p, h, b) in parts {
+            inline.extend(synth_tile_part(t, p, 2, &[h, b].concat()));
+            ppm.extend(synth_tile_part(t, p, 2, b));
+        }
+        inline.extend([0xFF, 0xD9]);
+        ppm.extend([0xFF, 0xD9]);
+
+        let o = one_thread();
+        let whole = |d: &[u8]| jp2k::decode(d, &o, &nc()).map(|r| r.pix);
+        let want = whole(&inline).unwrap();
+        assert_eq!((want[0], want[8]), (80, 116));
+        assert_eq!(whole(&ppm), Ok(want));
+        for x0 in [0, 8] {
+            let rect = jp2k::Rect {
+                x0,
+                y0: 0,
+                x1: x0 + 8,
+                y1: 8,
+            };
+            let region = |d: &[u8]| jp2k::decode_region(d, rect, 0, &o, &nc()).map(|r| r.pix);
+            let want = region(&inline).unwrap();
+            assert_eq!(region(&ppm), Ok(want.clone()), "region at {x0}");
+            let image = jp2k::Image::open(&ppm, &o, &nc()).unwrap();
+            let got = image.decode_region(rect, 0, &nc()).map(|r| r.pix);
+            assert_eq!(got, Ok(want), "Image region at {x0}");
+        }
+    }
+}

@@ -12,7 +12,8 @@ mod common;
 
 use common::*;
 use jp2k::{Error, Image, Limits, Options, Rect, ThreadPool};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -716,5 +717,60 @@ fn few_lanes_use_every_thread_and_give_the_serial_bytes() {
             peak > 2,
             "max_threads {max_threads}: peak {peak} threads, no more than the 2 lanes"
         );
+    }
+}
+
+/// A call on a worker of the caller's own rayon pool must not run that pool's other queued jobs
+/// while it waits for its threads: they would nest on one stack until it overflows, and re-enter
+/// any lock or `RefCell` borrow held across the call. It runs serially, for every kind of call, one
+/// tile or several, as many lanes as threads (2) or fewer (4), on a caller's pool or the shared one.
+#[test]
+fn a_call_on_a_rayon_worker_does_not_run_other_jobs() {
+    thread_local!(static DEPTH: Cell<usize> = const { Cell::new(0) });
+    let files = [read("svs256.j2k"), sixteen_tile_stream()];
+    let want = files
+        .each_ref()
+        .map(|f| jp2k::decode(f, &with(1), &nc()).unwrap());
+    let rect = Rect {
+        x0: 3,
+        y0: 3,
+        x1: 250,
+        y1: 250,
+    };
+    let own = ThreadPool::new(4).unwrap();
+    let callers = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    for o in [pooled(&own, 2), pooled(&own, 4), with(4)] {
+        for (f, want) in files.iter().zip(&want) {
+            // Big enough for a second thread on a thread that is no rayon worker.
+            assert!(jp2k::decode(f, &o, &nc()).unwrap() == *want);
+            assert!(jp2k::stats::last().spawned_threads > 0);
+            let (deepest, spawned) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            callers.scope(|s| {
+                for i in 0..40 {
+                    let (o, deepest, spawned) = (&o, &deepest, &spawned);
+                    s.spawn(move |_| {
+                        let d = DEPTH.get() + 1;
+                        DEPTH.set(d);
+                        deepest.fetch_max(d, Ordering::Relaxed);
+                        match i % 4 {
+                            0 => assert!(jp2k::decode(f, o, &nc()).unwrap() == *want),
+                            1 => drop(jp2k::decode_region(f, rect, 0, o, &nc()).unwrap()),
+                            2 => drop(jp2k::decode_components(f, &[0], o, &nc()).unwrap()),
+                            _ => {
+                                let img = Image::open(f, o, &nc()).unwrap();
+                                drop(img.decode_region(rect, 0, &nc()).unwrap());
+                            }
+                        }
+                        spawned.fetch_add(jp2k::stats::last().spawned_threads, Ordering::Relaxed);
+                        DEPTH.set(d - 1);
+                    });
+                }
+            });
+            let got = (deepest.into_inner(), spawned.into_inner());
+            assert_eq!(got, (1, 0), "nesting depth, threads started");
+        }
     }
 }

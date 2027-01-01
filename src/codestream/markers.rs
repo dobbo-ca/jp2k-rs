@@ -320,10 +320,21 @@ pub struct Codestream {
     pub warnings: Vec<String>,
     /// Roughly the heap the parse held.
     pub parse_cost: i64,
-    ppm_merged: OnceLock<Result<Vec<u8>>>,
+    ppm_merged: OnceLock<Result<Ppm>>,
     ppt_merged: OnceLock<Result<HashMap<u16, Vec<u8>>>>,
     tp_start: Vec<u32>,
     tp_idx: Vec<u32>,
+    /// `coc`'s indices ordered by component; `coc` itself stays in codestream order.
+    pub(crate) coc_by_comp: Vec<u32>,
+}
+
+/// The merged PPM stream.
+#[derive(Debug)]
+struct Ppm {
+    headers: Vec<u8>,
+    /// Where each tile-part's run ends in `headers`, run i for `tile_parts[i]`, when tiles take
+    /// their own runs (see `Codestream::ppm_runs`); else empty.
+    run_ends: Vec<usize>,
 }
 
 /// How `parse_tiles` treats a malformed tile-part SOT.
@@ -383,6 +394,7 @@ pub(crate) struct ParseBufs {
     seen: Vec<u32>,
     tp_start: Vec<u32>,
     tp_idx: Vec<u32>,
+    coc_by_comp: Vec<u32>,
 }
 
 impl ParseBufs {
@@ -396,6 +408,7 @@ impl ParseBufs {
             mut tile_parts,
             tp_start,
             tp_idx,
+            coc_by_comp,
             ..
         } = cs;
         self.components = siz.components;
@@ -413,6 +426,7 @@ impl ParseBufs {
         self.parts = tile_parts;
         self.tp_start = tp_start;
         self.tp_idx = tp_idx;
+        self.coc_by_comp = coc_by_comp;
     }
 }
 
@@ -666,6 +680,8 @@ pub(crate) fn parse_tiles_in(
                 ));
             }
         }
+        // `Ppm::run_ends`, made with the merged header stream.
+        ps.account(size_of::<usize>() as i64 * runs_kept(&parts) as i64, 0, pos)?;
     }
 
     let mut warnings = ps.warnings;
@@ -681,12 +697,19 @@ pub(crate) fn parse_tiles_in(
         std::mem::take(&mut bufs.tp_idx),
     );
     index_tile_parts(&parts, &mut tp_start, &mut tp_idx);
+    let mut coc_by_comp = std::mem::take(&mut bufs.coc_by_comp);
+    coc_by_comp.clear();
+    coc_by_comp.extend(0..hm.coc.len() as u32);
+    // By index within a component, so that the first COC of one stays first.
+    coc_by_comp.sort_unstable_by_key(|&i| (hm.coc[i as usize].component_index, i));
+    let mut qcc = hm.qcc;
+    sort_by_component(&mut qcc, keep);
     Ok(Codestream {
         siz,
         cod,
         coc: hm.coc,
         qcd,
-        qcc: hm.qcc,
+        qcc,
         rgn: hm.rgn,
         poc: hm.poc,
         com: hm.com,
@@ -701,6 +724,7 @@ pub(crate) fn parse_tiles_in(
         ppt_merged: OnceLock::new(),
         tp_start,
         tp_idx,
+        coc_by_comp,
     })
 }
 
@@ -769,6 +793,20 @@ fn count_tile_parts(data: &[u8], mut pos: usize) -> (usize, usize) {
     (n, last)
 }
 
+/// Orders a header's QCCs by component, for `quant_for`'s binary search, keeping the codestream
+/// order of a component's own. Without `keep` a header has one a component, and no stable sort
+/// (which allocates) is needed.
+fn sort_by_component(qcc: &mut [Qcc], keep: bool) {
+    if qcc.is_sorted_by_key(|q| q.component_index) {
+        return;
+    }
+    if keep {
+        qcc.sort_by_key(|q| q.component_index);
+    } else {
+        qcc.sort_unstable_by_key(|q| q.component_index);
+    }
+}
+
 /// A counting sort of the tile-parts by tile, into `start` and `idx`: tile t's parts are at
 /// `idx[start[t]..start[t+1]]`, in codestream order.
 fn index_tile_parts(parts: &[TilePart], start: &mut Vec<u32>, idx: &mut Vec<u32>) {
@@ -795,6 +833,16 @@ fn index_tile_parts(parts: &[TilePart], start: &mut Vec<u32>, idx: &mut Vec<u32>
     start.truncate(n + 1);
 }
 
+/// How many PPM runs `merge_ppm` notes the ends of: none when every tile's tile-parts are
+/// adjacent, else one more than `parts`, enough to tell whether there is one a tile-part.
+fn runs_kept(parts: &[TilePart]) -> usize {
+    // A tile's first tile-part has TPsot 0, and the others follow in order.
+    let interleaved = parts
+        .windows(2)
+        .any(|p| p[1].sot.tpsot != 0 && p[1].sot.isot != p[0].sot.isot);
+    if interleaved { parts.len() + 1 } else { 0 }
+}
+
 impl Codestream {
     /// Tile `tile`'s indices into `tile_parts`, in codestream order.
     pub fn tile_part_index(&self, tile: u16) -> &[u32] {
@@ -807,10 +855,28 @@ impl Codestream {
 
     /// The merged PPM packet-header stream, merged once per codestream.
     pub fn ppm_headers(&self) -> Result<&[u8]> {
+        Ok(&self.merged_ppm()?.headers)
+    }
+
+    /// Where each tile-part's PPM run ends in `ppm_headers`, when a tile's runs are not adjacent
+    /// there: its tile-parts are interleaved with other tiles'. `None` when every tile's are
+    /// adjacent, or there is not one run a tile-part: tiles then read the stream through one
+    /// shared cursor.
+    pub(crate) fn ppm_runs(&self) -> Result<Option<&[usize]>> {
+        let ends = &self.merged_ppm()?.run_ends;
+        Ok((!ends.is_empty()).then_some(ends.as_slice()))
+    }
+
+    fn merged_ppm(&self) -> Result<&Ppm> {
         self.ppm_merged
-            .get_or_init(|| merge_ppm(&self.ppm))
+            .get_or_init(|| {
+                let (headers, mut run_ends) = merge_ppm(&self.ppm, runs_kept(&self.tile_parts))?;
+                if run_ends.len() != self.tile_parts.len() {
+                    run_ends = Vec::new();
+                }
+                Ok(Ppm { headers, run_ends })
+            })
             .as_ref()
-            .map(|v| v.as_slice())
             .map_err(|e| e.clone())
     }
 
@@ -843,7 +909,11 @@ impl Codestream {
 
 /// Concatenates PPM marker payloads, ascending by Zppm, applying the Nppm length framing that
 /// spans marker boundaries (T.800 A.7.4): the Nppm fields are framing only and are stripped.
-fn merge_ppm(entries: &[PpmEntry]) -> Result<Vec<u8>> {
+/// Also returns where each of the first `runs` runs ends in the result.
+fn merge_ppm(entries: &[PpmEntry], runs: usize) -> Result<(Vec<u8>, Vec<usize>)> {
+    let mut ends = Vec::new();
+    ends.try_reserve_exact(runs)
+        .map_err(|_| Error::OutOfMemory)?;
     let mut sorted: Vec<&PpmEntry> = entries.iter().collect();
     sorted.sort_by_key(|e| e.z);
     let size: usize = sorted.iter().map(|e| e.data.len()).sum();
@@ -867,6 +937,9 @@ fn merge_ppm(entries: &[PpmEntry]) -> Result<Vec<u8>> {
             }
             let n = be32(data) as u64;
             data = &data[4..];
+            if ends.len() < runs {
+                ends.push(out.len().saturating_add(n as usize));
+            }
             if data.len() as u64 >= n {
                 out.extend_from_slice(&data[..n as usize]);
                 data = &data[n as usize..];
@@ -882,7 +955,7 @@ fn merge_ppm(entries: &[PpmEntry]) -> Result<Vec<u8>> {
             "corrupted PPM markers, {remaining} bytes of the final Nppm run never arrived"
         ));
     }
-    Ok(out)
+    Ok((out, ends))
 }
 
 /// Concatenates PPT marker payloads for one tile, ascending by Zppt: no length framing.
@@ -1853,7 +1926,11 @@ fn parse_tile_part(
             cod: hm.cod,
             coc: hm.coc,
             qcd: hm.qcd,
-            qcc: hm.qcc,
+            qcc: {
+                let mut qcc = hm.qcc;
+                sort_by_component(&mut qcc, ps.keep);
+                qcc
+            },
             rgn: hm.rgn,
             poc: hm.poc,
             com: hm.com,

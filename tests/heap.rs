@@ -1193,3 +1193,112 @@ fn a_decoder_keeps_no_heavy_tier_2_uncharged_into_light_tiles() {
         &heavy_tier_2_then_light_tiles(),
     );
 }
+
+/// A `Decoder` keeps no canvas or plane of a call that failed.
+#[test]
+fn a_decoder_keeps_no_canvas_of_a_failed_call() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 8192x8192, 2 components with YRsiz 2, and a tile with no packet data.
+    let head = synth_head((8192, 8192), (8192, 8192), &[(1, 2), (1, 2)], 0, 1, None);
+    let data = [head, synth_tile_part(0, 0, 1, &[]), vec![0xFF, 0xD9]].concat();
+    let o = with(1, 1 << 30);
+    let mut dec = Decoder::new();
+    let base = LIVE.load(Relaxed);
+    assert!(dec.decode(&data, &o, &nc()).is_err());
+    let kept = LIVE.load(Relaxed) - base;
+    assert!(kept < 1 << 20, "decode left {kept} bytes held");
+    assert!(dec.decode_components(&data, &[0, 1], &o, &nc()).is_err());
+    let kept = LIVE.load(Relaxed) - base;
+    assert!(kept < 1 << 20, "decode_components left {kept} bytes held");
+}
+
+/// 16384 components with no samples (XRsiz = YRsiz = 255 on an image at (1,1)) and 32
+/// decomposition levels, in `side` x `side` tiles of 1x1; only tile 0 has a tile-part.
+fn empty_components(side: u32) -> Vec<u8> {
+    const N: usize = 16384;
+    let mut siz = vec![0, 0];
+    for v in [1 + side, 1 + side, 1, 1, 1, 1, 1, 1] {
+        siz.extend(v.to_be_bytes());
+    }
+    siz.extend((N as u16).to_be_bytes());
+    siz.extend([7, 255, 255].repeat(N));
+    let mut qcd = vec![0x40];
+    qcd.extend([8 << 3; 97]);
+    [
+        vec![0xFF, 0x4F],
+        marker(0xFF51, &siz),
+        marker(0xFF52, &[0, 0, 0, 1, 0, 32, 4, 4, 0, 1]),
+        marker(0xFF5C, &qcd),
+        synth_tile_part(0, 0, 1, &[]),
+        vec![0xFF, 0xD9],
+    ]
+    .concat()
+}
+
+/// The geometry of components without samples is charged, and a tile without a tile-part and
+/// without samples costs nothing.
+#[test]
+fn empty_components_are_charged_and_cheap() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let all: Vec<usize> = (0..16384).collect();
+    let max_alloc = 8 << 20;
+    let data = empty_components(1);
+    let (r, heap) =
+        heap_peak(|| jp2k::decode_components(&data, &all, &with(1, max_alloc), &nc()).map(drop));
+    assert!(matches!(r, Err(Error::LimitExceeded(_))), "{r:?}");
+    assert!(
+        heap <= max_alloc + (4 << 20),
+        "heap {heap} over {max_alloc}"
+    );
+
+    let data = empty_components(32);
+    let start = std::time::Instant::now();
+    let r = jp2k::decode_components(&data, &all, &with(1, 4 << 30), &nc()).map(|p| p.len());
+    assert_eq!(r, Ok(all.len()));
+    assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
+}
+
+/// A file of 255x255 tiles of 1x1 in 12 tile-parts each, interleaved over the tiles or not, whose
+/// packet headers (one empty packet a tile-part) are in PPM markers.
+fn ppm_parts(interleaved: bool) -> Vec<u8> {
+    const TILES: u16 = 255 * 255;
+    const PARTS: u8 = 12;
+    let mut b = synth_head((255, 255), (1, 1), &[(1, 1)], 0, PARTS as u16, None);
+    // Each run is Nppm 1 and the header 0x00 of an empty packet.
+    let runs = [0, 0, 0, 1, 0].repeat(TILES as usize * PARTS as usize);
+    for (z, run) in runs.chunks(65530).enumerate() {
+        b.extend(marker(0xFF60, &[&[z as u8], run].concat()));
+    }
+    let mut part = |t, p| b.extend(synth_tile_part(t, p, PARTS, &[]));
+    if interleaved {
+        (0..PARTS).for_each(|p| (0..TILES).for_each(|t| part(t, p)));
+    } else {
+        (0..TILES).for_each(|t| (0..PARTS).for_each(|p| part(t, p)));
+    }
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+/// Where each tile-part's PPM run ends, 8 bytes a tile-part, is charged, and only made when a
+/// tile's tile-parts are not adjacent.
+#[test]
+fn ppm_runs_are_charged() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let peaks = [false, true].map(|interleaved| {
+        let data = ppm_parts(interleaved);
+        let (r, heap) = heap_peak(|| jp2k::decode(&data, &with(1, 4 << 30), &nc()).map(drop));
+        let ledger = jp2k::stats::last().peak_alloc;
+        assert_eq!(r, Ok(()), "interleaved {interleaved}");
+        eprintln!("interleaved {interleaved}: ledger {ledger}, heap {heap}");
+        (ledger, heap)
+    });
+    for (ledger, heap) in peaks {
+        assert!(
+            heap <= ledger + SLACK,
+            "heap {heap} over the ledger's {ledger}"
+        );
+    }
+    // Interleaved, a tile's 12 runs are joined too.
+    let ends = 8 * (255 * 255 * 12 + 1) + 12;
+    assert_eq!(peaks[1].0 - peaks[0].0, ends);
+}

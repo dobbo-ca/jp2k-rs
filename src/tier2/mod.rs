@@ -11,7 +11,7 @@ use crate::codestream::{
     quant_for, tile_overrides,
 };
 use crate::error::{Error, Result};
-use crate::limits::{Budget, held_by};
+use crate::limits::{Budget, check_cancel, held_by};
 use crate::tier1::{CB_BYPASS, CB_HT_MASK, CB_TERM_ALL};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -40,6 +40,12 @@ const MAX_CODE_BLOCKS_PER_TILE: i64 = 1 << 24;
 /// Bounds cw*ch, the code-block (and tag-tree) grid of a single precinct. OpenJPEG guards this
 /// exact quantity (tcd.c opj_tcd_init_tile, l_nb_code_blocks) before allocating.
 const MAX_CODE_BLOCKS_PER_PRECINCT: usize = 1 << 20;
+
+/// What one resolution of one tile component costs of the tier-2 work budget
+/// (`T2_WORK_PER_BYTE`): a component with no samples in a tile has no packet or code-block that
+/// any other budget counts, and every tile visits it. A resolution with samples has a packet of
+/// at least a byte, worth `T2_WORK_PER_BYTE`, so real files stay far under.
+const COMPONENT_RESOLUTION_WORK: i64 = 64;
 
 /// Bounds the materialized packet sequence: a degenerate progression (huge layer count, or an
 /// RPCL precinct pitch of 1 driving a reference-grid walk of the whole tile) must not cost more
@@ -236,6 +242,7 @@ pub fn build_tile_geom(cs: &Codestream, tile: u16, budget: &mut Budget) -> Resul
         tile,
         MAX_PACKETS_PER_TILE,
         MAX_CODE_BLOCKS_PER_TILE,
+        &mut { i64::MAX },
         budget,
         &mut tg,
     )?;
@@ -270,6 +277,7 @@ fn build_tile_geom_limits(
     tile: u16,
     max_packets: i64,
     max_code_blocks: i64,
+    work: &mut i64,
     budget: &mut Budget,
     tg: &mut TileGeom,
 ) -> Result<()> {
@@ -287,9 +295,16 @@ fn build_tile_geom_limits(
     tg.passes = passes_read(cs, tile);
     let (tile_cod, tile_coc, _) = tile_overrides(cs, tile);
     let mut total_precincts = 0usize;
-    tg.comps.truncate(siz.csiz as usize);
+    let csiz = siz.csiz as usize;
+    tg.comps.truncate(csiz);
+    // The tile's components, resolutions and bands exist with or without samples: charge them,
+    // each before it is reserved.
+    budget.charge(csiz * std::mem::size_of::<TileComponent>())?;
+    tg.comps
+        .try_reserve_exact(csiz - tg.comps.len())
+        .map_err(|_| Error::OutOfMemory)?;
 
-    for c in 0..siz.csiz as usize {
+    for c in 0..csiz {
         let xr = siz.components[c].xrsiz as i64;
         let yr = siz.components[c].yrsiz as i64;
 
@@ -315,6 +330,13 @@ fn build_tile_geom_limits(
             ));
         }
 
+        *work -= COMPONENT_RESOLUTION_WORK * num_res as i64;
+        if *work < 0 {
+            return Err(invalid!(
+                "tile {tile} exceeds the tile component work budget for the input size"
+            ));
+        }
+
         if c == tg.comps.len() {
             tg.comps.push(TileComponent::default());
         }
@@ -325,9 +347,15 @@ fn build_tile_geom_limits(
         tcomp.tcy1 = ceil_div(ty1, yr);
         tcomp.num_resolutions = num_res;
         tcomp.resolutions.truncate(num_res);
+        // One band (LL) at resolution 0, three at every other.
+        budget.charge(
+            num_res * std::mem::size_of::<Resolution>()
+                + (3 * num_res - 2) * std::mem::size_of::<Band>(),
+        )?;
         tcomp
             .resolutions
-            .reserve_exact(num_res - tcomp.resolutions.len());
+            .try_reserve_exact(num_res - tcomp.resolutions.len())
+            .map_err(|_| Error::OutOfMemory)?;
 
         for r in 0..num_res {
             let levelno = (num_res - 1 - r) as u32;
@@ -414,6 +442,9 @@ fn build_tile_geom_limits(
             res.cbh = cblkhexp;
             let pw = res.pw;
             res.bands.truncate(num_bands);
+            res.bands
+                .try_reserve_exact(num_bands - res.bands.len())
+                .map_err(|_| Error::OutOfMemory)?;
 
             for b in 0..num_bands {
                 let mut subband_idx = 0usize;
@@ -814,29 +845,13 @@ struct PacketSeq {
 }
 
 impl PacketSeq {
-    /// Takes an RPCL/PCRL/CPRL reference-grid walk's step estimate from the tile's walk budget
-    /// before the walk runs: the walk costs CPU even at positions that emit no packet.
-    fn charge(
-        &mut self,
-        name: &str,
-        tg: &TileGeom,
-        dx: i64,
-        dy: i64,
-        per_position: i64,
-    ) -> Result<()> {
-        if per_position <= 0 {
-            return Ok(()); // empty window: the walk's inner loops never run
+    /// Takes `steps` of a position walk from the tile's walk budget: a position costs CPU even
+    /// where it emits no packet.
+    fn step(&mut self, steps: usize) -> Result<()> {
+        self.walk -= steps as i64;
+        if self.walk < 0 {
+            return Err(limit!("precinct grid walk exceeds the tile's walk budget"));
         }
-        let steps = ((tg.tx1 - tg.tx0) / dx + 2)
-            .saturating_mul((tg.ty1 - tg.ty0) / dy + 2)
-            .saturating_mul(per_position);
-        if steps > self.walk {
-            return Err(limit!(
-                "{name} precinct grid walk of an estimated {steps} steps (dx={dx}, dy={dy}) exceeds the tile's remaining walk budget of {}",
-                self.walk
-            ));
-        }
-        self.walk -= steps;
         Ok(())
     }
 
@@ -880,103 +895,79 @@ fn packet_budget(data_bytes: usize, hdr_bytes: usize) -> i64 {
 // The generators below apply a record's layer/resolution/component window while generating, so
 // a narrow POC record costs only what it emits.
 
-fn lrcp_order(tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    for l in 0..rec.layno1 {
-        for r in rec.resno0..rec.resno1 {
-            for c in rec.compno0..rec.compno1 {
-                let comp = &tg.comps[c];
-                if r >= comp.num_resolutions {
-                    continue;
-                }
-                let res = &comp.resolutions[r];
-                for p in 0..res.pw * res.ph {
-                    s.add(l, r, c, p)?;
-                }
+/// A component resolution that has precincts.
+#[derive(Clone, Copy)]
+struct Live {
+    res: usize,
+    comp: usize,
+    precincts: usize,
+    /// The precinct pitch in reference-grid units.
+    dx: i64,
+    dy: i64,
+}
+
+impl Live {
+    fn new(cs: &Codestream, tg: &TileGeom, res: usize, comp: usize) -> Option<Live> {
+        let r = tg.comps[comp].resolutions.get(res)?;
+        let levelno = (tg.comps[comp].num_resolutions - 1 - res) as u32;
+        let siz = &cs.siz.components[comp];
+        (r.pw * r.ph > 0).then(|| Live {
+            res,
+            comp,
+            precincts: r.pw * r.ph,
+            dx: (siz.xrsiz as i64) << (r.ppx + levelno),
+            dy: (siz.yrsiz as i64) << (r.ppy + levelno),
+        })
+    }
+}
+
+/// Appends layers 0 to `layers` of every precinct of `live`, layer by layer.
+fn layer_order(layers: usize, live: &[Live], s: &mut PacketSeq) -> Result<()> {
+    for l in 0..layers {
+        for v in live {
+            for p in 0..v.precincts {
+                s.add(l, v.res, v.comp, p)?;
             }
         }
     }
     Ok(())
 }
 
-fn rlcp_order(tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    for r in rec.resno0..rec.resno1 {
-        for l in 0..rec.layno1 {
-            for c in rec.compno0..rec.compno1 {
-                let comp = &tg.comps[c];
-                if r >= comp.num_resolutions {
-                    continue;
-                }
-                let res = &comp.resolutions[r];
-                for p in 0..res.pw * res.ph {
-                    s.add(l, r, c, p)?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The positional resolution-precinct-component-layer order (T.800 B.12.1.3). It needs the
-/// precinct's spatial position, so it walks the reference grid in steps of the finest common
-/// precinct pitch and computes each component's precinct index at that position (OpenJPEG pi.c
-/// opj_pi_next_rpcl).
-fn rpcl_order(cs: &Codestream, tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    let all: Vec<usize> = (0..tg.comps.len()).collect();
-    let (dx, dy) = precinct_step_xy(cs, tg, &all);
-    if dx <= 0 || dy <= 0 {
-        return Err(invalid!("RPCL precinct step computed as non-positive"));
-    }
-    s.charge(
-        "RPCL",
-        tg,
-        dx,
-        dy,
-        (rec.resno1 as i64 - rec.resno0 as i64) * (rec.compno1 as i64 - rec.compno0 as i64),
-    )?;
-
-    for r in rec.resno0..rec.resno1 {
-        let mut y = tg.ty0;
-        while y < tg.ty1 {
-            let mut x = tg.tx0;
-            while x < tg.tx1 {
-                for c in rec.compno0..rec.compno1 {
-                    let Some(p) = precinct_at(cs, tg, c, r, x, y) else {
-                        continue;
-                    };
-                    for l in 0..rec.layno1 {
-                        s.add(l, r, c, p)?;
+/// Appends layers 0 to `layers` of every precinct of `live` by position, the order RPCL, PCRL and
+/// CPRL share: it walks the reference grid over the rows and columns where a precinct of `live`
+/// starts, and computes the index of each one's precinct there (T.800 B.12.1.3-5). OpenJPEG's
+/// pi.c walks by the smallest pitch instead, which skips precincts where that does not divide the
+/// others (XRsiz 2 and 3, say).
+fn position_order(
+    cs: &Codestream,
+    tg: &TileGeom,
+    layers: usize,
+    live: &[Live],
+    s: &mut PacketSeq,
+) -> Result<()> {
+    let mut y = tg.ty0;
+    while y < tg.ty1 {
+        let mut x = tg.tx0;
+        while x < tg.tx1 {
+            s.step(live.len())?;
+            let mut next = tg.tx1;
+            for v in live {
+                next = next.min(x - x % v.dx + v.dx);
+                if let Some(p) = precinct_at(cs, tg, v.comp, v.res, x, y) {
+                    for l in 0..layers {
+                        s.add(l, v.res, v.comp, p)?;
                     }
                 }
-                x += dx - x % dx;
             }
-            y += dy - y % dy;
+            x = next;
         }
+        y = live
+            .iter()
+            .map(|v| y - y % v.dy + v.dy)
+            .min()
+            .unwrap_or(tg.ty1);
     }
     Ok(())
-}
-
-/// The finest common precinct pitch (in reference-grid units) over `comps`, the position step
-/// opj_pi_next_{rpcl,pcrl,cprl} all share: RPCL and PCRL take the min over every component,
-/// CPRL recomputes it per component.
-fn precinct_step_xy(cs: &Codestream, tg: &TileGeom, comps: &[usize]) -> (i64, i64) {
-    let (mut dx, mut dy) = (-1i64, -1i64);
-    for &ci in comps {
-        let comp = &tg.comps[ci];
-        let xr = cs.siz.components[ci].xrsiz as i64;
-        let yr = cs.siz.components[ci].yrsiz as i64;
-        for (r, res) in comp.resolutions.iter().enumerate() {
-            let levelno = comp.num_resolutions - 1 - r;
-            let step_x = xr << (res.ppx as usize + levelno);
-            let step_y = yr << (res.ppy as usize + levelno);
-            if dx == -1 || step_x < dx {
-                dx = step_x;
-            }
-            if dy == -1 || step_y < dy {
-                dy = step_y;
-            }
-        }
-    }
-    (dx, dy)
 }
 
 fn ceil_div64(a: i64, b: i64) -> i64 {
@@ -1027,76 +1018,6 @@ fn precinct_at(
     Some((prci + prcj * res.pw as i64) as usize)
 }
 
-/// The positional precinct-component-resolution-layer order (T.800 B.12.1.4, OpenJPEG
-/// opj_pi_next_pcrl). Same step and precinct-grid test as RPCL; only the loop nesting differs.
-fn pcrl_order(cs: &Codestream, tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    let all: Vec<usize> = (0..tg.comps.len()).collect();
-    let (dx, dy) = precinct_step_xy(cs, tg, &all);
-    if dx <= 0 || dy <= 0 {
-        return Err(invalid!("PCRL precinct step computed as non-positive"));
-    }
-    s.charge(
-        "PCRL",
-        tg,
-        dx,
-        dy,
-        (rec.resno1 as i64 - rec.resno0 as i64) * (rec.compno1 as i64 - rec.compno0 as i64),
-    )?;
-
-    let mut y = tg.ty0;
-    while y < tg.ty1 {
-        let mut x = tg.tx0;
-        while x < tg.tx1 {
-            for c in rec.compno0..rec.compno1 {
-                for r in rec.resno0..rec.resno1 {
-                    let Some(p) = precinct_at(cs, tg, c, r, x, y) else {
-                        continue;
-                    };
-                    for l in 0..rec.layno1 {
-                        s.add(l, r, c, p)?;
-                    }
-                }
-            }
-            x += dx - x % dx;
-        }
-        y += dy - y % dy;
-    }
-    Ok(())
-}
-
-/// The positional component-precinct-resolution-layer order (T.800 B.12.1.5, OpenJPEG
-/// opj_pi_next_cprl). Unlike RPCL/PCRL, the step is recomputed per component from that
-/// component's own resolutions alone, so components with different XRsiz/YRsiz walk the grid at
-/// different pitches.
-fn cprl_order(cs: &Codestream, tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
-    for c in rec.compno0..rec.compno1 {
-        let (dx, dy) = precinct_step_xy(cs, tg, &[c]);
-        if dx <= 0 || dy <= 0 {
-            return Err(invalid!(
-                "CPRL precinct step computed as non-positive for component {c}"
-            ));
-        }
-        s.charge("CPRL", tg, dx, dy, rec.resno1 as i64 - rec.resno0 as i64)?;
-        let mut y = tg.ty0;
-        while y < tg.ty1 {
-            let mut x = tg.tx0;
-            while x < tg.tx1 {
-                for r in rec.resno0..rec.resno1 {
-                    let Some(p) = precinct_at(cs, tg, c, r, x, y) else {
-                        continue;
-                    };
-                    for l in 0..rec.layno1 {
-                        s.add(l, r, c, p)?;
-                    }
-                }
-                x += dx - x % dx;
-            }
-            y += dy - y % dy;
-        }
-    }
-    Ok(())
-}
-
 // -- packet header / body decoding --
 
 /// The state one decode shares across its tiles: the PPM read position and budgets drawn from
@@ -1115,7 +1036,8 @@ pub struct Cursor {
     work: i64,
 }
 
-/// Caps tier-2 packet-header CPU per decode.
+/// Caps tier-2 CPU per decode: code-block inclusion in packet headers, and the geometry of each
+/// tile's component resolutions.
 const T2_WORK_PER_BYTE: i64 = 1 << 10;
 const T2_WORK_SLACK: i64 = 1 << 20;
 
@@ -1151,14 +1073,57 @@ pub(crate) struct TileScratch {
     /// What the tile's region decode read (`want_of`'s), for the next tile's to fill.
     pub(crate) want: Option<TileWant>,
     seq: Vec<PacketIndex>,
+    /// The component resolutions of the last progression record (see `poc_order`).
+    live: Vec<Live>,
     cb_styles: Vec<u8>,
     queue: Vec<SegmentJob>,
     /// The packets' block lists and the blocks' segment lists of the last tile, last first.
     blocks: Vec<Vec<CodeBlockRef>>,
     segs: Vec<Vec<CodeBlockSegment>>,
+    /// `pkts` by component (see `index_components`): component c's packets are
+    /// `by_comp[comp_start[c]..comp_start[c + 1]]`.
+    comp_start: Vec<u32>,
+    by_comp: Vec<u32>,
 }
 
 impl TileScratch {
+    /// Lists, for each of the `ncomps` components, the indices of its packets that hold
+    /// code-blocks, in packet order: a counting sort, so that gathering a component's blocks
+    /// reads its own packets only, not every packet once per component.
+    pub(crate) fn index_components(&mut self, ncomps: usize, budget: &mut Budget) -> Result<()> {
+        let holding = || self.pkts.iter().filter(|p| !p.blocks.is_empty());
+        let (start, idx) = (&mut self.comp_start, &mut self.by_comp);
+        let n = holding().count();
+        budget.charge((ncomps + 2 + n) * size_of::<u32>())?;
+        start.clear();
+        start
+            .try_reserve_exact(ncomps + 2)
+            .map_err(|_| Error::OutOfMemory)?;
+        start.resize(ncomps + 2, 0);
+        for p in holding() {
+            start[p.component + 2] += 1;
+        }
+        for c in 2..start.len() {
+            start[c] += start[c - 1];
+        }
+        idx.clear();
+        idx.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        idx.resize(n, 0);
+        for (i, p) in self.pkts.iter().enumerate() {
+            if !p.blocks.is_empty() {
+                let at = &mut start[p.component + 1];
+                idx[*at as usize] = i as u32;
+                *at += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Component `c`'s packets, as `index_components` listed them.
+    pub(crate) fn component_packets(&self, c: usize) -> &[u32] {
+        &self.by_comp[self.comp_start[c] as usize..self.comp_start[c + 1] as usize]
+    }
+
     /// Keeps the vectors of the packets for the next tile: popped in the order they were made.
     pub(crate) fn recycle(&mut self) {
         for mut p in self.pkts.drain(..).rev() {
@@ -1188,7 +1153,9 @@ impl TileScratch {
             }
         }
         n += held_by(&self.pkts) + held_by(&self.seq) + held_by(&self.cb_styles);
+        n += held_by(&self.live);
         n += held_by(&self.queue) + held_by(&self.blocks) + held_by(&self.segs);
+        n += held_by(&self.comp_start) + held_by(&self.by_comp);
         n += self.blocks.iter().map(held_by).sum::<usize>();
         n += self.segs.iter().map(held_by).sum::<usize>();
         if let Some(w) = &self.want {
@@ -1267,7 +1234,7 @@ fn decode_tile_data(
     ts: &mut TileScratch,
 ) -> Result<()> {
     cur.start(cs, data_len);
-    let (hdr_data, use_hdr_src, mut hdr_pos) = packet_header_source(cs, tile, cur.ppm_pos)?;
+    let (hdr_data, use_hdr_src, mut hdr_pos) = packet_header_source(cs, tile, cur.ppm_pos, budget)?;
     let hdr_bytes = if use_hdr_src {
         hdr_data.len().saturating_sub(hdr_pos)
     } else {
@@ -1291,16 +1258,19 @@ fn decode_tile_data(
         pkts,
         want: kept_want,
         seq: kept_seq,
+        live,
         cb_styles,
         queue,
         blocks,
         segs,
+        ..
     } = ts;
     build_tile_geom_limits(
         cs,
         tile,
         pkt_budget,
         ch_cb_budget.min(cur.code_blocks),
+        &mut cur.work,
         budget,
         tg,
     )?;
@@ -1335,15 +1305,32 @@ fn decode_tile_data(
         set.try_reserve(reserve).map_err(|_| Error::OutOfMemory)?;
         s.seen = Some(set);
     }
+    // The component resolutions that have precincts: no record lists more.
+    let n = tg.comps.iter().flat_map(|c| &c.resolutions);
+    let n = n.filter(|r| r.precinct_count() > 0).count();
+    budget.charge(n * std::mem::size_of::<Live>())?;
+    live.clear();
+    live.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
     let (left, walk) = (s.left, s.walk);
-    let mut seq = poc_sequence(cs, tg, records, &mut s, *keep)?;
+    let mut seq = poc_sequence(cs, tg, records, &mut s, *keep, cancel, live)?;
     cur.packets -= left - s.left;
     cur.walk -= walk - s.walk;
     budget.release(reserved);
     budget.charge(seq.len() * std::mem::size_of::<PacketIndex>())?;
 
     let want = match want_of {
-        Some(f) => f(&*tg)?,
+        Some(f) => {
+            // `f`'s lists by component: the highest resolution and its window, twice over, and
+            // a window a resolution.
+            let mut n = 0;
+            for c in &tg.comps {
+                n += 2 * std::mem::size_of::<usize>()
+                    + std::mem::size_of::<Option<Vec<Rect>>>()
+                    + (c.num_resolutions + 1) * std::mem::size_of::<Rect>();
+            }
+            budget.charge(n)?;
+            f(&*tg)?
+        }
         None => None,
     };
     let mut all = true;
@@ -1371,7 +1358,7 @@ fn decode_tile_data(
         cb_styles,
         tg,
         tile_data,
-        hdr_data,
+        &hdr_data,
         use_hdr_src,
         &mut hdr_pos,
         &seq,
@@ -1397,22 +1384,45 @@ fn decode_tile_data(
 
 /// Resolves T.800 B.9/A.7.2's PPM/PPT precedence: if the main header carries PPM markers, EVERY
 /// tile's packet headers come from the merged main-header stream, read via the caller's
-/// persistent cursor; otherwise a tile with PPT markers gets its own merged per-tile stream with
+/// persistent cursor, or, when some tile's tile-parts are not adjacent, from the runs of the
+/// tile's own tile-parts (T.800 A.7.4: one run a tile-part, in codestream order, which is also
+/// each tile's TPsot order) with a fresh cursor, a join of runs charged to `budget`; otherwise a tile with PPT markers gets its own merged per-tile stream with
 /// a fresh cursor (PPT is scoped to one tile, T.800 A.7.5); otherwise packet headers live inline
 /// in the tile data (`use_hdr_src` false), also with a fresh cursor since it is realigned to the
 /// tile-data body cursor on every packet anyway.
-fn packet_header_source(
-    cs: &Codestream,
+fn packet_header_source<'a>(
+    cs: &'a Codestream,
     tile: u16,
     ppm_pos: usize,
-) -> Result<(&[u8], bool, usize)> {
+    budget: &mut Budget,
+) -> Result<(Cow<'a, [u8]>, bool, usize)> {
     if !cs.ppm.is_empty() {
         let hdr = cs.ppm_headers()?;
-        return Ok((hdr, true, ppm_pos));
+        let Some(ends) = cs.ppm_runs()? else {
+            return Ok((Cow::Borrowed(hdr), true, ppm_pos));
+        };
+        let run = |&i: &u32| {
+            let i = i as usize;
+            &hdr[if i == 0 { 0 } else { ends[i - 1] }..ends[i]]
+        };
+        let idx = cs.tile_part_index(tile);
+        if let [i] = idx {
+            return Ok((Cow::Borrowed(run(i)), true, 0));
+        }
+        let n = idx.iter().map(|i| run(i).len()).sum();
+        budget.charge(n)?;
+        let mut joined = Vec::new();
+        joined
+            .try_reserve_exact(n)
+            .map_err(|_| Error::OutOfMemory)?;
+        for i in idx {
+            joined.extend_from_slice(run(i));
+        }
+        return Ok((Cow::Owned(joined), true, 0));
     }
     match cs.ppt_headers(tile)? {
-        None => Ok((&[], false, 0)),
-        Some(h) => Ok((h, true, 0)),
+        None => Ok((Cow::Borrowed(&[]), false, 0)),
+        Some(h) => Ok((Cow::Borrowed(h), true, 0)),
     }
 }
 
@@ -1488,7 +1498,11 @@ fn tile_poc_records(
             resno0: ch.rspoc as usize,
             resno1: ch.repoc as usize,
             compno0: ch.cspoc as usize,
-            compno1: (ch.cepoc as usize).min(num_comps),
+            // T.800 Table A.32: 0 is 256 (one byte) or 16384 (two), each at least Csiz there.
+            compno1: match ch.cepoc {
+                0 => num_comps,
+                e => (e as usize).min(num_comps),
+            },
             layno1: (ch.lyepoc as usize).min(num_layers),
         };
     }
@@ -1496,14 +1510,37 @@ fn tile_poc_records(
 }
 
 /// Appends one record's packets (T.800 B.12.1) for its Ppoc order, restricted to its
-/// layer/resolution/component window (B.12.2).
-fn poc_order(cs: &Codestream, tg: &TileGeom, rec: &PocRecord, s: &mut PacketSeq) -> Result<()> {
+/// layer/resolution/component window (B.12.2). It lists the window's component resolutions that
+/// have precincts in `live` (which has the room): one without emits no packet, so no budget would
+/// count visiting it once per layer or position.
+fn poc_order(
+    cs: &Codestream,
+    tg: &TileGeom,
+    rec: &PocRecord,
+    s: &mut PacketSeq,
+    live: &mut Vec<Live>,
+) -> Result<()> {
+    let (ress, comps) = (rec.resno0..rec.resno1, rec.compno0..rec.compno1);
+    live.clear();
     match rec.prg {
-        0 => lrcp_order(tg, rec, s),
-        1 => rlcp_order(tg, rec, s),
-        2 => rpcl_order(cs, tg, rec, s),
-        3 => pcrl_order(cs, tg, rec, s),
-        4 => cprl_order(cs, tg, rec, s),
+        0..=2 => live
+            .extend(ress.flat_map(|r| comps.clone().filter_map(move |c| Live::new(cs, tg, r, c)))),
+        _ => live
+            .extend(comps.flat_map(|c| ress.clone().filter_map(move |r| Live::new(cs, tg, r, c)))),
+    }
+    let n = rec.layno1;
+    match rec.prg {
+        0 => layer_order(n, live, s),
+        1 => live
+            .chunk_by(|a, b| a.res == b.res)
+            .try_for_each(|v| layer_order(n, v, s)),
+        2 => live
+            .chunk_by(|a, b| a.res == b.res)
+            .try_for_each(|v| position_order(cs, tg, n, v, s)),
+        3 => position_order(cs, tg, n, live, s),
+        4 => live
+            .chunk_by(|a, b| a.comp == b.comp)
+            .try_for_each(|v| position_order(cs, tg, n, v, s)),
         p => Err(invalid!("POC entry uses unsupported progression order {p}")),
     }
 }
@@ -1518,12 +1555,15 @@ fn poc_sequence(
     records: &[PocRecord],
     s: &mut PacketSeq,
     keep: bool,
+    cancel: &AtomicBool,
+    live: &mut Vec<Live>,
 ) -> Result<Vec<PacketIndex>> {
     let num_res = max_resolutions(tg);
     for rec in records {
+        check_cancel(cancel)?;
         let mut rec = *rec;
         rec.resno1 = rec.resno1.min(num_res);
-        poc_order(cs, tg, &rec, s)?;
+        poc_order(cs, tg, &rec, s, live)?;
     }
     s.seen = None;
     let mut seq = std::mem::take(&mut s.seq);
@@ -1710,7 +1750,13 @@ fn decode_packets(
 
                     let numnewpasses = read_coding_passes(&mut br)?;
                     while br.read_bit_impl()? != 0 {
-                        prc.cb[cbno].lblock += 1;
+                        let lblock = &mut prc.cb[cbno].lblock;
+                        *lblock += 1;
+                        // Every length field is at least Lblock bits: stop here, where a run of
+                        // ones cannot overflow the count or outlast a cancel.
+                        if *lblock > 32 {
+                            return Err(invalid!("code-block {cbno} Lblock exceeds 32"));
+                        }
                     }
 
                     let rect = prc.cb_rect(cbno);

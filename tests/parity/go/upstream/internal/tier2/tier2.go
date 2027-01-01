@@ -696,18 +696,15 @@ type packetSeq struct {
 	walk int // RPCL/PCRL/CPRL position-walk steps still allowed
 }
 
-// charge takes an RPCL/PCRL/CPRL reference-grid walk's step estimate from
-// the tile's walk budget before the walk runs: the walk costs CPU even at
-// positions that emit no packet.
-func (s *packetSeq) charge(name string, tg *TileGeom, dx, dy, perPosition int) error {
-	if perPosition <= 0 {
-		return nil // empty window: the walk's inner loops never run
+var errWalk = errors.New("jp2k: precinct grid walk exceeds the tile's walk budget")
+
+// step takes steps of a position walk from the tile's walk budget: a
+// position costs CPU even where it emits no packet.
+func (s *packetSeq) step(steps int) error {
+	s.walk -= steps
+	if s.walk < 0 {
+		return errWalk
 	}
-	steps := (int64(tg.tx1-tg.tx0)/int64(dx) + 2) * (int64(tg.ty1-tg.ty0)/int64(dy) + 2) * int64(perPosition)
-	if steps > int64(s.walk) {
-		return fmt.Errorf("jp2k: %s precinct grid walk of an estimated %d steps (dx=%d, dy=%d) exceeds the tile's remaining walk budget of %d", name, steps, dx, dy, s.walk)
-	}
-	s.walk -= int(steps)
 	return nil
 }
 
@@ -775,71 +772,77 @@ func rlcpOrder(tg *TileGeom, rec pocRecord, s *packetSeq) error {
 	return nil
 }
 
-// rpclOrder is the positional resolution-precinct-component-layer order
-// (T.800 B.12.1.3). Unlike LRCP/RLCP it needs the precinct's spatial
-// position, not just its index, so it walks the reference grid in steps of
-// the finest common precinct pitch and computes each component's precinct
-// index at that position (OpenJPEG pi.c opj_pi_next_rpcl).
-func rpclOrder(cs *codestream.Codestream, tg *TileGeom, rec pocRecord, s *packetSeq) error {
-	allComps := make([]int, len(tg.Comps))
-	for i := range allComps {
-		allComps[i] = i
-	}
-	dx, dy := precinctStepXY(cs, tg, allComps)
-	if dx <= 0 || dy <= 0 {
-		return fmt.Errorf("jp2k: RPCL precinct step computed as non-positive")
-	}
-	if err := s.charge("RPCL", tg, dx, dy, (rec.resno1-rec.resno0)*(rec.compno1-rec.compno0)); err != nil {
-		return err
-	}
+// liveRes is a component resolution that has precincts, with its precinct
+// pitch in reference-grid units.
+type liveRes struct {
+	c, r   int
+	dx, dy int64
+}
 
-	for r := rec.resno0; r < rec.resno1; r++ {
-		// x/y as int64: avoids int32 overflow.
-		for y64 := int64(tg.ty0); y64 < int64(tg.ty1); y64 += int64(dy) - y64%int64(dy) {
-			y := int(y64)
-			for x64 := int64(tg.tx0); x64 < int64(tg.tx1); x64 += int64(dx) - x64%int64(dx) {
-				x := int(x64)
-				for c := rec.compno0; c < rec.compno1; c++ {
-					p, ok := precinctAt(cs, tg, c, r, x, y)
-					if !ok {
-						continue
-					}
-					for l := 0; l < rec.layno1; l++ {
-						if err := s.add(l, r, c, p); err != nil {
-							return err
-						}
+// appendLive appends (c, r) to live if it has precincts.
+func appendLive(live []liveRes, cs *codestream.Codestream, tg *TileGeom, c, r int) []liveRes {
+	comp := tg.Comps[c]
+	if r >= comp.NumResolutions || comp.Resolutions[r].pw*comp.Resolutions[r].ph == 0 {
+		return live
+	}
+	res := comp.Resolutions[r]
+	levelno := comp.NumResolutions - 1 - r
+	// int64 avoids 386 32-bit shift wrap.
+	dx := int64(cs.SIZ.Components[c].XRsiz) << uint(int(res.ppx)+levelno)
+	dy := int64(cs.SIZ.Components[c].YRsiz) << uint(int(res.ppy)+levelno)
+	return append(live, liveRes{c, r, dx, dy})
+}
+
+// positionOrder appends every layer of every precinct of live by position,
+// the order RPCL, PCRL and CPRL share: it walks the reference grid over the
+// rows and columns where a precinct of live starts, and computes the index
+// of each one's precinct there (T.800 B.12.1.3-5). OpenJPEG's pi.c walks by
+// the smallest pitch instead, which skips precincts where that does not
+// divide the others.
+func positionOrder(cs *codestream.Codestream, tg *TileGeom, layers int, live []liveRes, s *packetSeq) error {
+	// x/y as int64: avoids int32 overflow.
+	for y := int64(tg.ty0); y < int64(tg.ty1); {
+		for x := int64(tg.tx0); x < int64(tg.tx1); {
+			if err := s.step(len(live)); err != nil {
+				return err
+			}
+			next := int64(tg.tx1)
+			for _, v := range live {
+				next = min(next, x-x%v.dx+v.dx)
+				p, ok := precinctAt(cs, tg, v.c, v.r, int(x), int(y))
+				if !ok {
+					continue
+				}
+				for l := 0; l < layers; l++ {
+					if err := s.add(l, v.r, v.c, p); err != nil {
+						return err
 					}
 				}
 			}
+			x = next
 		}
+		next := int64(tg.ty1)
+		for _, v := range live {
+			next = min(next, y-y%v.dy+v.dy)
+		}
+		y = next
 	}
 	return nil
 }
 
-// precinctStepXY returns the finest common precinct pitch (in reference-grid
-// units) over comps, the position step opj_pi_next_{rpcl,pcrl,cprl} all
-// share (pi.c dx/dy, :513/:518): RPCL and PCRL take the min over every
-// component, CPRL recomputes it per component (cprlOrder passes one comp).
-func precinctStepXY(cs *codestream.Codestream, tg *TileGeom, comps []int) (dx, dy int) {
-	// int64 avoids 386 32-bit shift wrap.
-	dx64, dy64 := int64(-1), int64(-1)
-	for _, ci := range comps {
-		comp := tg.Comps[ci]
-		xr := int64(cs.SIZ.Components[ci].XRsiz)
-		yr := int64(cs.SIZ.Components[ci].YRsiz)
-		for r, res := range comp.Resolutions {
-			levelno := comp.NumResolutions - 1 - r
-			stepX := xr << uint(int(res.ppx)+levelno)
-			stepY := yr << uint(int(res.ppy)+levelno)
-			if dx64 == -1 || stepX < dx64 {
-				dx64 = stepX
-			}
-			if dy64 == -1 || stepY < dy64 {
-				dy64 = stepY
-			}
+// rpclOrder is the positional resolution-precinct-component-layer order
+// (T.800 B.12.1.3).
+func rpclOrder(cs *codestream.Codestream, tg *TileGeom, rec pocRecord, s *packetSeq) error {
+	for r := rec.resno0; r < rec.resno1; r++ {
+		var live []liveRes
+		for c := rec.compno0; c < rec.compno1; c++ {
+			live = appendLive(live, cs, tg, c, r)
+		}
+		if err := positionOrder(cs, tg, rec.layno1, live, s); err != nil {
+			return err
 		}
 	}
-	return int(dx64), int(dy64)
+	return nil
 }
 
 // precinctAt computes the precinct index for tile-component (c, r) at
@@ -887,76 +890,27 @@ func precinctAt(cs *codestream.Codestream, tg *TileGeom, c, r int, x, y int) (p 
 func ceilDiv64(a, b int64) int64 { return (a + b - 1) / b }
 
 // pcrlOrder is the positional precinct-component-resolution-layer order
-// (T.800 B.12.1.4, OpenJPEG opj_pi_next_pcrl). Same dx/dy step and
-// precinct-grid test as RPCL; only the loop nesting (and hence packet
-// order) differs.
+// (T.800 B.12.1.4).
 func pcrlOrder(cs *codestream.Codestream, tg *TileGeom, rec pocRecord, s *packetSeq) error {
-	allComps := make([]int, len(tg.Comps))
-	for i := range allComps {
-		allComps[i] = i
-	}
-	dx, dy := precinctStepXY(cs, tg, allComps)
-	if dx <= 0 || dy <= 0 {
-		return fmt.Errorf("jp2k: PCRL precinct step computed as non-positive")
-	}
-	if err := s.charge("PCRL", tg, dx, dy, (rec.resno1-rec.resno0)*(rec.compno1-rec.compno0)); err != nil {
-		return err
-	}
-
-	// x/y as int64: avoids int32 overflow.
-	for y64 := int64(tg.ty0); y64 < int64(tg.ty1); y64 += int64(dy) - y64%int64(dy) {
-		y := int(y64)
-		for x64 := int64(tg.tx0); x64 < int64(tg.tx1); x64 += int64(dx) - x64%int64(dx) {
-			x := int(x64)
-			for c := rec.compno0; c < rec.compno1; c++ {
-				for r := rec.resno0; r < rec.resno1; r++ {
-					p, ok := precinctAt(cs, tg, c, r, x, y)
-					if !ok {
-						continue
-					}
-					for l := 0; l < rec.layno1; l++ {
-						if err := s.add(l, r, c, p); err != nil {
-							return err
-						}
-					}
-				}
-			}
+	var live []liveRes
+	for c := rec.compno0; c < rec.compno1; c++ {
+		for r := rec.resno0; r < rec.resno1; r++ {
+			live = appendLive(live, cs, tg, c, r)
 		}
 	}
-	return nil
+	return positionOrder(cs, tg, rec.layno1, live, s)
 }
 
 // cprlOrder is the positional component-precinct-resolution-layer order
-// (T.800 B.12.1.5, OpenJPEG opj_pi_next_cprl). Unlike RPCL/PCRL, dx/dy is
-// recomputed per component from that component's own resolutions alone
-// (pi.c :640-661), so components with different XRsiz/YRsiz walk the grid
-// at different pitches.
+// (T.800 B.12.1.5).
 func cprlOrder(cs *codestream.Codestream, tg *TileGeom, rec pocRecord, s *packetSeq) error {
 	for c := rec.compno0; c < rec.compno1; c++ {
-		dx, dy := precinctStepXY(cs, tg, []int{c})
-		if dx <= 0 || dy <= 0 {
-			return fmt.Errorf("jp2k: CPRL precinct step computed as non-positive for component %d", c)
+		var live []liveRes
+		for r := rec.resno0; r < rec.resno1; r++ {
+			live = appendLive(live, cs, tg, c, r)
 		}
-		if err := s.charge("CPRL", tg, dx, dy, rec.resno1-rec.resno0); err != nil {
+		if err := positionOrder(cs, tg, rec.layno1, live, s); err != nil {
 			return err
-		}
-		// x/y as int64: avoids int32 overflow.
-		for y64 := int64(tg.ty0); y64 < int64(tg.ty1); y64 += int64(dy) - y64%int64(dy) {
-			y := int(y64)
-			for x64 := int64(tg.tx0); x64 < int64(tg.tx1); x64 += int64(dx) - x64%int64(dx) {
-				x := int(x64)
-				for r := rec.resno0; r < rec.resno1; r++ {
-					p, ok := precinctAt(cs, tg, c, r, x, y)
-					if !ok {
-						continue
-					}
-					for l := 0; l < rec.layno1; l++ {
-						if err := s.add(l, r, c, p); err != nil {
-							return err
-						}
-					}
-				}
-			}
 		}
 	}
 	return nil
@@ -1046,7 +1000,7 @@ func (cur *Cursor) Replay(cs *codestream.Codestream, dataLen int, tileIdx uint16
 	cur.packets -= ch.precincts
 	cur.codeBlocks -= ch.codeBlocks
 	if lim := min(16*budget, cur.walk); ch.walk > lim {
-		return fmt.Errorf("jp2k: tile %d precinct grid walk of an estimated %d steps exceeds the tile's remaining walk budget of %d", tileIdx, ch.walk, lim)
+		return errWalk
 	}
 	if ch.packets > min(budget, cur.packets) {
 		return fmt.Errorf("jp2k: tile packet sequence exceeds its budget (sanity limit %d, or more packets than the codestream's bytes can hold)", maxPacketsPerTile)
@@ -1238,7 +1192,21 @@ func packetHeaderSource(cs *codestream.Codestream, tileIdx uint16, ppmPos *int) 
 		if err != nil {
 			return nil, false, nil, err
 		}
-		return hdrData, true, ppmPos, nil
+		ends := cs.PPMRuns()
+		if ends == nil {
+			return hdrData, true, ppmPos, nil
+		}
+		// The tile's own runs, one a tile-part in codestream order, which is
+		// also its TPsot order.
+		var own []byte
+		for _, i := range codestream.TilePartIndex(cs, tileIdx) {
+			start := 0
+			if i > 0 {
+				start = ends[i-1]
+			}
+			own = append(own, hdrData[start:ends[i]]...)
+		}
+		return own, true, new(int), nil
 	}
 	hdrData, ok, err := cs.PPTHeaders(tileIdx)
 	if err != nil {
@@ -1311,7 +1279,11 @@ func tilePOCRecords(cs *codestream.Codestream, tileIdx uint16, effCOD *codestrea
 	recs := make([]pocRecord, len(changes))
 	for i, ch := range changes {
 		layno1 := min(int(ch.LYEpoc), numLayers)
-		compno1 := min(int(ch.CEpoc), numComps)
+		// T.800 Table A.32: 0 is 256 (one byte) or 16384 (two), each at least Csiz there.
+		compno1 := numComps
+		if ch.CEpoc != 0 {
+			compno1 = min(int(ch.CEpoc), numComps)
+		}
 		recs[i] = pocRecord{
 			prg:     ch.Ppoc,
 			resno0:  int(ch.RSpoc),
@@ -1524,6 +1496,10 @@ func decodePackets(cod *codestream.COD, cbStyles []uint8, tg *TileGeom, tileData
 							break
 						}
 						st.lblock++
+						// Every length field is at least Lblock bits.
+						if st.lblock > 32 {
+							return out, fmt.Errorf("jp2k: code-block %d Lblock exceeds 32", cbno)
+						}
 					}
 
 					rect := prc.cbRect(cbno)

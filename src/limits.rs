@@ -26,7 +26,8 @@ pub struct Limits {
     /// calling thread and never spawns one. 0 is treated as 1. The threads are split across
     /// tiles, code-blocks, wavelet rows and columns and output rows, never more than this in
     /// total. A call on the caller's pool or the crate's shared one uses at most this many and at
-    /// most the pool's size, as Go uses `GOMAXPROCS`. Output is the same bytes for every value. Default
+    /// most the pool's size, as Go uses `GOMAXPROCS`. A call made on a rayon worker thread (of any
+    /// pool) runs on that thread alone. Output is the same bytes for every value. Default
     /// `std::thread::available_parallelism()`, or 1 if that is unknown.
     pub max_threads: usize,
     /// Most pixels (width times height) of the decoded image or region; over it a call fails
