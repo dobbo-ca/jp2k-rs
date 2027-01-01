@@ -1753,8 +1753,9 @@ fn decode_order(
     }
     if !full && cs.ppm.is_empty() {
         // Without PPM an untouched tile needs no work at all.
+        // Each test can scan every component window: stop testing once cancelled.
+        order.retain(|&t| check_cancel(cancel).is_ok() && tile_touches(siz, t, touch, reduce));
         check_cancel(cancel)?;
-        order.retain(|&t| tile_touches(siz, t, touch, reduce));
     }
     Ok(())
 }
@@ -1988,6 +1989,7 @@ fn decode_image_once(
     );
     let live: &[Touch] = live;
     for tp in &cs.tile_parts {
+        check_cancel(cancel)?;
         // A region decode reads those tiles it touches.
         if !tp.rgn().is_empty()
             && (full || !plan || tile_touches(siz, tp.sot.isot, touch, reg.reduce))

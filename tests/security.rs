@@ -556,3 +556,36 @@ fn layers_without_precincts() {
         }
     }
 }
+
+/// A cancel is seen while a region call picks its tiles, each tested against 16384 distinct
+/// component windows.
+#[test]
+fn cancel_while_a_region_picks_its_tiles() {
+    let comps: Vec<(u8, u8)> = (0..16384)
+        .map(|c| (128 + (c % 128) as u8, 128 + (c / 128) as u8))
+        .collect();
+    let data = deep_layers(255, 256, &comps, 0, 1);
+    let rect = jp2k::Rect {
+        x0: 0,
+        y0: 0,
+        x1: 254,
+        y1: 256,
+    };
+    let cancel = nc();
+    let start = Instant::now();
+    let all: Vec<usize> = (0..comps.len()).collect();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        jp2k::decode_region_components(&data, rect, 0, &all, &Options::default(), &cancel)
+            .map(|p| p.len())
+    });
+    assert_eq!(r, Err(Error::Cancelled));
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        start.elapsed()
+    );
+}
