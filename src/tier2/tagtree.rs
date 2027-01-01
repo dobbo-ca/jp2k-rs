@@ -9,6 +9,10 @@ pub trait BitSource {
     fn read_bit(&mut self) -> Result<u32>;
 }
 
+/// A node's value until a bit resolves it: above every threshold, which is at most the layer
+/// count, 65535.
+const UNKNOWN: i32 = i32::MAX;
+
 #[derive(Clone, Copy, Debug)]
 struct Node {
     value: i32,
@@ -75,7 +79,7 @@ impl TagTree {
         nodes.resize(
             numnodes,
             Node {
-                value: 999,
+                value: UNKNOWN,
                 low: 0,
                 parent: -1,
             },
@@ -214,7 +218,7 @@ impl TagTree {
     pub fn excluded(&self, threshold: i32) -> bool {
         match self.nodes.last() {
             None => true,
-            Some(root) => root.value == 999 && root.low >= threshold,
+            Some(root) => root.value == UNKNOWN && root.low >= threshold,
         }
     }
 }

@@ -403,3 +403,25 @@ fn lblock_is_bounded() {
         "{e}"
     );
 }
+
+/// A code-block first included in the last of the layers: the tag tree's "unknown" value must be
+/// above any layer index.
+#[test]
+fn first_inclusion_past_layer_999() {
+    let last_layer = |layers: u16| {
+        let l = layers as usize - 1;
+        let mut t = vec![0u8; l]; // l empty packets
+        // present; inclusion tag tree: l zeros, 1; zero bit-planes 01; 1 pass; Lblock 3; length 4
+        let s = format!("1{}10100100", "0".repeat(l));
+        for c in s.as_bytes().chunks(8) {
+            let bit = |(i, &b): (usize, &u8)| (b - b'0') << (7 - i);
+            t.push(c.iter().enumerate().map(bit).sum());
+        }
+        t.extend([0x12, 0x34, 0x56, 0x78]);
+        synth_one_block(layers, &[], &t)
+    };
+    for n in [1, 999, 1000, 1001, 2001] {
+        let r = jp2k::decode(&last_layer(n), &one_thread(), &nc()).map(|r| r.pix[0]);
+        assert_eq!(r, Ok(80), "{n} layers");
+    }
+}
