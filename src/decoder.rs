@@ -139,24 +139,22 @@ impl Groups {
     }
 }
 
-/// Gathers comp's code-block segments across every packet (every layer, every progression
-/// position) by code-block identity, into `gr.groups`. Segments are sorted by layer so
+/// Gathers comp's code-block segments across its packets (every layer, every progression
+/// position; `own` are their indices in `pkts`) by code-block identity, into `gr.groups`. Segments are sorted by layer so
 /// concatenation order matches the encoder's layer order regardless of the codestream's
 /// progression. Returns the bytes charged to `budget` for them (the group, its map entry, its
 /// job in `decode_component`, and twice each segment for Vec growth); the caller releases them.
 fn group_code_blocks(
     pkts: &[PacketRef],
-    comp: usize,
+    own: &[u32],
     budget: &mut Budget,
     gr: &mut Groups,
 ) -> Result<usize> {
     gr.index.clear();
     gr.recycle();
     let mut charged = 0usize;
-    for p in pkts {
-        if p.component != comp {
-            continue;
-        }
+    for &i in own {
+        let p = &pkts[i as usize];
         for cb in &p.blocks {
             if cb.x1 - cb.x0 <= 0 || cb.y1 - cb.y0 <= 0 {
                 continue;
@@ -2181,6 +2179,7 @@ fn decode_image_once(
         });
         abandon.done = true;
         let tile_data = r?;
+        t2.index_components(num_comps, &mut lane.budget)?;
         let (pkts, tg) = (&t2.pkts, &t2.tg);
         planned.store(k + 1, Ordering::Relaxed);
         let mct = effective_mct(cs, tile_cod);
@@ -2192,7 +2191,8 @@ fn decode_image_once(
         let mixes = mct == 1 && num_comps >= 3;
         let decode_into = |c: usize, lane: &mut Lane| -> Result<PlaneBuf> {
             let mut groups = std::mem::take(&mut lane.scratch.groups);
-            let charged = group_code_blocks(pkts, c, &mut lane.budget, &mut groups)?;
+            let own = t2.component_packets(c);
+            let charged = group_code_blocks(pkts, own, &mut lane.budget, &mut groups)?;
             // A free call drops the index here, as it always did: only its groups are charged
             // while the component decodes. So does a `Decoder` when the lists already hold over
             // `KEPT_SMALL`, which it frees after the component.
@@ -2315,6 +2315,11 @@ fn decode_image_once(
             first = 3;
         }
         for c in first..num_comps {
+            check_cancel(cancel)?;
+            // No sample of the component is wanted from this tile: nothing to decode or write.
+            if lane.scratch.wins[c].empty() {
+                continue;
+            }
             let p = decode_into(c, &mut *lane)?;
             emit(
                 c,

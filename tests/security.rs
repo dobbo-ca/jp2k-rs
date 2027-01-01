@@ -430,3 +430,25 @@ fn reader_input_is_charged_to_max_alloc() {
     assert!(jp2k::decode_reader(&data[..], &at(hi), &nc).is_err());
     assert!(jp2k::decode_reader(&data[..], &at(hi + data.len()), &nc).is_ok());
 }
+
+/// One tile of 16383 components and 64 layers of empty packets: time is linear in the packets,
+/// not components times packets, for one component and for all of them.
+#[test]
+fn many_components_many_packets() {
+    const N: usize = 16383;
+    let head = synth_head((1, 1), (1, 1), &[(1, 1); N], 0, 64, None);
+    let tile = synth_tile_part(0, 0, 1, &vec![0; 64 * N]);
+    let data = [head, tile, vec![0xFF, 0xD9]].concat();
+    let all: Vec<usize> = (0..N).collect();
+    for comps in [&all[..1], &all[..]] {
+        let start = Instant::now();
+        let r = jp2k::decode_components(&data, comps, &Options::default(), &nc());
+        assert_eq!(r.map(|p| p.len()), Ok(comps.len()));
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{} components took {:?}",
+            comps.len(),
+            start.elapsed()
+        );
+    }
+}

@@ -1159,9 +1159,50 @@ pub(crate) struct TileScratch {
     /// The packets' block lists and the blocks' segment lists of the last tile, last first.
     blocks: Vec<Vec<CodeBlockRef>>,
     segs: Vec<Vec<CodeBlockSegment>>,
+    /// `pkts` by component (see `index_components`): component c's packets are
+    /// `by_comp[comp_start[c]..comp_start[c + 1]]`.
+    comp_start: Vec<u32>,
+    by_comp: Vec<u32>,
 }
 
 impl TileScratch {
+    /// Lists, for each of the `ncomps` components, the indices of its packets that hold
+    /// code-blocks, in packet order: a counting sort, so that gathering a component's blocks
+    /// reads its own packets only, not every packet once per component.
+    pub(crate) fn index_components(&mut self, ncomps: usize, budget: &mut Budget) -> Result<()> {
+        let holding = || self.pkts.iter().filter(|p| !p.blocks.is_empty());
+        let (start, idx) = (&mut self.comp_start, &mut self.by_comp);
+        let n = holding().count();
+        budget.charge((ncomps + 2 + n) * size_of::<u32>())?;
+        start.clear();
+        start
+            .try_reserve_exact(ncomps + 2)
+            .map_err(|_| Error::OutOfMemory)?;
+        start.resize(ncomps + 2, 0);
+        for p in holding() {
+            start[p.component + 2] += 1;
+        }
+        for c in 2..start.len() {
+            start[c] += start[c - 1];
+        }
+        idx.clear();
+        idx.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
+        idx.resize(n, 0);
+        for (i, p) in self.pkts.iter().enumerate() {
+            if !p.blocks.is_empty() {
+                let at = &mut start[p.component + 1];
+                idx[*at as usize] = i as u32;
+                *at += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Component `c`'s packets, as `index_components` listed them.
+    pub(crate) fn component_packets(&self, c: usize) -> &[u32] {
+        &self.by_comp[self.comp_start[c] as usize..self.comp_start[c + 1] as usize]
+    }
+
     /// Keeps the vectors of the packets for the next tile: popped in the order they were made.
     pub(crate) fn recycle(&mut self) {
         for mut p in self.pkts.drain(..).rev() {
@@ -1192,6 +1233,7 @@ impl TileScratch {
         }
         n += held_by(&self.pkts) + held_by(&self.seq) + held_by(&self.cb_styles);
         n += held_by(&self.queue) + held_by(&self.blocks) + held_by(&self.segs);
+        n += held_by(&self.comp_start) + held_by(&self.by_comp);
         n += self.blocks.iter().map(held_by).sum::<usize>();
         n += self.segs.iter().map(held_by).sum::<usize>();
         if let Some(w) = &self.want {
@@ -1298,6 +1340,7 @@ fn decode_tile_data(
         queue,
         blocks,
         segs,
+        ..
     } = ts;
     build_tile_geom_limits(
         cs,
