@@ -1311,7 +1311,11 @@ func tilePOCRecords(cs *codestream.Codestream, tileIdx uint16, effCOD *codestrea
 	recs := make([]pocRecord, len(changes))
 	for i, ch := range changes {
 		layno1 := min(int(ch.LYEpoc), numLayers)
-		compno1 := min(int(ch.CEpoc), numComps)
+		// T.800 Table A.32: 0 is 256 (one byte) or 16384 (two), each at least Csiz there.
+		compno1 := numComps
+		if ch.CEpoc != 0 {
+			compno1 = min(int(ch.CEpoc), numComps)
+		}
 		recs[i] = pocRecord{
 			prg:     ch.Ppoc,
 			resno0:  int(ch.RSpoc),

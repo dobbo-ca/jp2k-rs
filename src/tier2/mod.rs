@@ -1488,7 +1488,11 @@ fn tile_poc_records(
             resno0: ch.rspoc as usize,
             resno1: ch.repoc as usize,
             compno0: ch.cspoc as usize,
-            compno1: (ch.cepoc as usize).min(num_comps),
+            // T.800 Table A.32: 0 is 256 (one byte) or 16384 (two), each at least Csiz there.
+            compno1: match ch.cepoc {
+                0 => num_comps,
+                e => (e as usize).min(num_comps),
+            },
             layno1: (ch.lyepoc as usize).min(num_layers),
         };
     }

@@ -425,3 +425,15 @@ fn first_inclusion_past_layer_999() {
         assert_eq!(r, Ok(80), "{n} layers");
     }
 }
+
+/// CEpoc = 0 means 256 (T.800 Table A.32), not an empty component range.
+#[test]
+fn poc_cepoc_zero_means_256() {
+    for cepoc in [1, 0] {
+        // RSpoc 0, CSpoc 0, LYEpoc 1, REpoc 1, CEpoc, LRCP
+        let poc = marker(0xFF5F, &[0, 0, 0, 1, 1, cepoc, 0]);
+        let data = synth_one_block(1, &poc, &[0b1101_0010, 0, 0x12, 0x34, 0x56, 0x78]);
+        let r = jp2k::decode(&data, &one_thread(), &nc()).map(|r| r.pix[0]);
+        assert_eq!(r, Ok(80), "CEpoc {cepoc}");
+    }
+}
